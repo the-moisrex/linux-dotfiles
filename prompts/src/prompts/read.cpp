@@ -1,6 +1,7 @@
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
 #include "../sdk/errors.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 
@@ -162,9 +163,10 @@ static void execute_read(view const& v, result& r) {
     }
 
     file_scope scope(v.prior);
+    file_filter const filter = file_filter::from(v.prior, v.env);
 
     for (auto const& path_str : paths) {
-        auto const resolved = resolve_input_file(v.env, path_str);
+        auto const resolved = filter.resolve(v.env, path_str);
         if (!resolved) {
             warn_missing_file(error, path_str);
             continue;
@@ -223,6 +225,7 @@ static void execute_read(view const& v, result& r) {
                 append_truncation(output, end + 1);
             }
         } else if (std::filesystem::is_regular_file(status)) {
+            if (filter.excluded(path)) continue;
             if (opts.dedup && scope.seen(path)) continue;
 
             if (is_binary(path)) [[unlikely]] {
@@ -292,7 +295,7 @@ static void render_help_read(std::ostream& os) {
     os << file_usage_help("read", "[--offset N] [FILE...]") << R"EOF(
 Read the contents of a file or directory, with each text line prefixed by its 1-based line number.
 
-Directory entries are returned one per line. Use --offset to start at line or entry N and --head to limit how many lines or entries are read (default 2000).
+Directory entries are returned one per line. Use --offset to start at line or entry N and --head to limit how many lines or entries are read (default 2000). Files excluded by `.files.exclude` are skipped, and a relative path is resolved against `.files.scope` first when that step set one.
 
 Options:
 --offset N        Start reading from line or entry N (1-based, default 1)

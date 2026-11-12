@@ -1,6 +1,7 @@
 #include "../core/fs.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <algorithm>
@@ -54,15 +55,16 @@ static void collect_regular_files_from_dir(fs_std::path const& dir_path, std::ve
 static void execute_files(view const& v, result& r) {
     auto opts = file_options_or_throw(v);
     auto const file_args = positional_args(v);
+    file_filter const filter = file_filter::from(v.prior, v.env);
 
     std::vector<fs_std::path> selected_files;
     std::string errors;
 
     if (file_args.empty()) [[unlikely]] {
-        selected_files = select_files(v.env);
+        selected_files = filter.empty() ? select_files(v.env) : select_files(v.env, filter);
     } else {
         for (auto const& arg : file_args) {
-            auto resolved = resolve_input_file(v.env, arg);
+            auto resolved = filter.resolve(v.env, arg);
             if (!resolved) {
                 errors += std::format("prompt files: file or directory not found: {}\n", std::string(arg));
                 continue;
@@ -96,6 +98,7 @@ static void execute_files(view const& v, result& r) {
 
     for (auto const& file : selected_files) {
         if (!fs_std::exists(file) || !fs_std::is_regular_file(file)) continue;
+        if (filter.excluded(file)) continue;
         if (opts.dedup && scope.seen(file)) continue;
 
         auto rel = fs::relative_path(file, v.env.git_root.empty() ? std::nullopt : std::optional(v.env.git_root));
@@ -133,6 +136,8 @@ If a directory is passed, it is recursively traversed for regular files.
 If you're inside a Git repository, file headings are printed relative to the
 repository root.
 If no files are provided, `fzf -m` is used to choose them interactively.
+Files excluded by `.files.exclude` are skipped, and a relative path is resolved
+against `.files.scope` first when that step set one.
 
 Options:
 )EOF" << file_options_help("each embedded file");

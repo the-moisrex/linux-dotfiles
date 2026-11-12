@@ -1,6 +1,8 @@
+#include "../core/git.hpp"
 #include "../core/process.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <cstddef>
 #include <span>
@@ -67,6 +69,13 @@ static void execute_git_worktree_diff(view const& v, result& r) {
 
     base_branch = detect_base_branch(base_branch);
 
+    file_filter const filter = file_filter::from(v.prior, v.env);
+    std::string spec;
+    if (filter.has_root() && !v.env.git_root.empty()) {
+        spec = filter.root().lexically_relative(v.env.git_root).generic_string();
+        if (spec == ".") spec.clear();
+    }
+
     std::vector<std::string> diff_args = {base_branch};
     if (!not_commit.empty()) {
         diff_args.emplace_back("--not");
@@ -75,12 +84,19 @@ static void execute_git_worktree_diff(view const& v, result& r) {
 
     std::vector<std::string> git_cmd = {"git", "diff"};
     for (auto const& a : diff_args) git_cmd.push_back(a);
+    git_cmd.emplace_back("--");
     if (!files.empty()) {
-        git_cmd.emplace_back("--");
-        for (auto const& f : files) git_cmd.push_back(f);
+        for (auto const& f : files) {
+            if (!filter.excluded(v.env.git_root / f)) git_cmd.push_back(f);
+        }
+    } else if (!spec.empty()) {
+        git_cmd.push_back(spec);
     }
 
     std::string diff_output = strip_trailing_newlines(git_raw(git_cmd));
+    if (!filter.exclude().empty()) {
+        diff_output = prompt::git::filter_diff_by_path(diff_output, {}, filter.exclude());
+    }
     if (!diff_output.empty()) {
         std::string output;
         output += std::format("Diffs ({}..HEAD):\n", base_branch);

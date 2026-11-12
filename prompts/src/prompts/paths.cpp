@@ -3,6 +3,7 @@
 #include "../core/strings.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <algorithm>
 #include <optional>
@@ -177,10 +178,12 @@ static void execute_paths(view const& v, result& r) {
     }
 
     // Resolve each unique path and keep only readable, git-tracked files.
+    file_filter const filter = file_filter::from(v.prior, v.env);
     std::vector<std::string> resolved_files;
     for (auto const& clean : order) {
-        auto resolved = resolve_input_file(v.env, clean);
+        auto resolved = filter.resolve(v.env, clean);
         if (!resolved) continue;
+        if (filter.excluded(*resolved)) continue;
         if (::access(resolved->c_str(), R_OK) != 0) continue;
         if (!git_tracked(resolved->string())) continue;
         resolved_files.push_back(resolved->string());

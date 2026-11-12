@@ -1,5 +1,6 @@
 #include "./git.hpp"
 
+#include "glob.hpp"
 #include "process.hpp"
 #include <sstream>
 #include <string>
@@ -7,30 +8,6 @@
 #include <utility>
 
 namespace detail {
-
-// Tiny shell-style glob matcher supporting '*' and '?'.
-inline bool glob_match(std::string_view pattern, std::string_view text) {
-    std::size_t p = 0;
-    std::size_t t = 0;
-    std::size_t star_p = std::string_view::npos;
-    std::size_t star_t = 0;
-    while (t < text.size()) {
-        if (p < pattern.size() && (pattern[p] == '?' || pattern[p] == text[t])) {
-            ++p;
-            ++t;
-        } else if (p < pattern.size() && pattern[p] == '*') {
-            star_p = p++;
-            star_t = t;
-        } else if (star_p != std::string_view::npos) {
-            p = star_p + 1;
-            t = ++star_t;
-        } else {
-            return false;
-        }
-    }
-    while (p < pattern.size() && pattern[p] == '*') ++p;
-    return p == pattern.size();
-}
 
 inline std::string_view strip_quotes(std::string_view path) {
     if (path.size() >= 2 && path.front() == '"' && path.back() == '"') {
@@ -145,10 +122,10 @@ std::string prompt::git::filter_diff_by_path(std::string_view diff, std::vector<
     auto matches = [](std::string_view path, std::vector<std::string> const& patterns) {
         if (path.empty()) return false;
         for (auto const& pat : patterns) {
-            if (detail::glob_match(pat, path)) return true;
+            if (prompt::glob::match(pat, path)) return true;
             auto slash = path.rfind('/');
             auto base = slash == std::string_view::npos ? path : path.substr(slash + 1);
-            if (detail::glob_match(pat, base)) return true;
+            if (prompt::glob::match(pat, base)) return true;
         }
         return false;
     };

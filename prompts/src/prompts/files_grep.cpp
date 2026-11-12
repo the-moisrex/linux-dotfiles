@@ -1,5 +1,6 @@
 #include "../core/process.hpp"
 #include "../sdk/args.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/prompt_registry.hpp"
 
 #include <algorithm>
@@ -62,6 +63,8 @@ void execute_matching_files(view const& v, result& r, std::string_view target) {
     }
     if (operands.empty() || operands.size() > 2) fail("expected PATTERN [PATH]");
 
+    file_filter const filter = file_filter::from(v.prior, v.env);
+
     // Probe availability, not search success: invalid regexes and I/O errors
     // must not silently switch engines. Explicit choices never fall back.
     if (backend == search_backend::automatic) {
@@ -81,11 +84,25 @@ void execute_matching_files(view const& v, result& r, std::string_view target) {
             search.push_back("--include=" + glob);
         }
     }
+    if (use_rg) {
+        for (auto const& glob : filter.rg_globs()) {
+            search.emplace_back("--glob");
+            search.push_back(glob);
+        }
+    } else {
+        for (auto const& flag : filter.grep_excludes()) search.push_back(flag);
+    }
     auto const engine = search.front();
     search.emplace_back("-e");
     search.push_back(operands.front());
     search.emplace_back("--");
-    search.push_back(operands.size() == 2 ? operands[1] : ".");
+    if (operands.size() == 2) {
+        search.push_back(operands[1]);
+    } else if (filter.has_root()) {
+        search.push_back(filter.root().string());
+    } else {
+        search.emplace_back(".");
+    }
     auto const found = process::command(std::move(search)).capture_stderr().run();
     if (found.timed_out || (found.exit_code != 0 && found.exit_code != 1)) {
         throw soft_error{std::string(v.name) + ": " + engine + " failed (exit " + std::to_string(found.exit_code) +
@@ -107,13 +124,19 @@ void execute_matching_files(view const& v, result& r, std::string_view target) {
     }
     std::sort(paths.begin(), paths.end());
     paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+    std::size_t matched = 0;
     for (auto const& path : paths) {
         // Absolute paths cannot be mistaken for the target prompt's options.
         std::error_code ec;
         auto absolute = std::filesystem::absolute(path, ec);
         if (ec) throw soft_error{std::string(v.name) + ": " + ec.message() + "\n"};
+        // The engine's own exclusion globs cover most patterns; this catches a
+        // path-shaped one and keeps the two engines identical.
+        if (filter.excluded(absolute)) continue;
         forwarded.push_back(absolute.string());
+        ++matched;
     }
+    if (matched == 0) throw soft_error{std::string(v.name) + ": no matches\n"};
     std::vector<std::string_view> args(forwarded.begin(), forwarded.end());
     // No stdin: read would otherwise prefer the pipe over the matched files.
     // The parent's shared stdin remains available to later chain segments.

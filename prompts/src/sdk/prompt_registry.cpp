@@ -146,7 +146,7 @@ std::vector<std::string_view> list_prompt_names() {
 bool register_prompt(std::string_view name, std::string_view help_summary, exec_fn execute_fn,
                      void (*render_help_fn)(std::ostream&), completion_fn complete_fn, chain_role role,
                      bool stream_output, preflight_fn preflight, declare_fn declare, bool takes_body, bool record,
-                     schema::tool const* input, bool keeps_stdin, bool emits_files) noexcept {
+                     schema::tool const* input, bool keeps_stdin, bool emits_files, bool filters_files) noexcept {
     if (prompts_count >= prompts_storage.size()) {
         // Static-init registration cannot report an error to anyone: aborts with
         // a message a developer can act on.
@@ -163,6 +163,7 @@ bool register_prompt(std::string_view name, std::string_view help_summary, exec_
         .stream_output = stream_output,
         .keeps_stdin = keeps_stdin,
         .emits_files = emits_files,
+        .filters_files = filters_files,
         .preflight = preflight,
         .declare = declare,
         .takes_body = takes_body,

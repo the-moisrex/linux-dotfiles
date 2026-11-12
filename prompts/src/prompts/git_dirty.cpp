@@ -1,7 +1,9 @@
 #include "../core/fs.hpp"
+#include "../core/git.hpp"
 #include "../core/process.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <cstddef>
@@ -184,6 +186,21 @@ static void execute_git_dirty(view const& v, result& r) {
     }
 
     std::filesystem::path git_root = v.env.git_root;
+    file_filter const filter = file_filter::from(v.prior, v.env);
+
+    // A scope is an implicit pathspec: the git commands only look below it.
+    std::string spec;
+    if (filter.has_root() && !git_root.empty()) {
+        spec = filter.root().lexically_relative(git_root).generic_string();
+        if (spec == ".") spec.clear();
+    }
+    auto capture_in_scope = [&](std::vector<std::string> args) {
+        if (!spec.empty()) {
+            args.emplace_back("--");
+            args.push_back(spec);
+        }
+        return capture(args);
+    };
 
     std::string staged_files;
     std::string staged_diff;
@@ -192,20 +209,22 @@ static void execute_git_dirty(view const& v, result& r) {
     std::string untracked_files;
 
     if (filter_staged) {
-        staged_files = capture(std::vector<std::string>{"git", "diff", "--cached", "--name-status"});
-        staged_diff = capture(std::vector<std::string>{"git", "diff", "--cached"});
+        staged_files = capture_in_scope(std::vector<std::string>{"git", "diff", "--cached", "--name-status"});
+        staged_diff = capture_in_scope(std::vector<std::string>{"git", "diff", "--cached"});
     }
     if (filter_unstaged) {
-        unstaged_files = capture(std::vector<std::string>{"git", "diff", "--name-status"});
-        unstaged_diff = capture(std::vector<std::string>{"git", "diff"});
-        untracked_files = capture(std::vector<std::string>{"git", "ls-files", "--others", "--exclude-standard"});
+        unstaged_files = capture_in_scope(std::vector<std::string>{"git", "diff", "--name-status"});
+        unstaged_diff = capture_in_scope(std::vector<std::string>{"git", "diff"});
+        untracked_files =
+            capture_in_scope(std::vector<std::string>{"git", "ls-files", "--others", "--exclude-standard"});
     }
     if (filter_all) {
-        staged_files = capture(std::vector<std::string>{"git", "diff", "--cached", "--name-status"});
-        staged_diff = capture(std::vector<std::string>{"git", "diff", "--cached"});
-        unstaged_files = capture(std::vector<std::string>{"git", "diff", "--name-status"});
-        unstaged_diff = capture(std::vector<std::string>{"git", "diff"});
-        untracked_files = capture(std::vector<std::string>{"git", "ls-files", "--others", "--exclude-standard"});
+        staged_files = capture_in_scope(std::vector<std::string>{"git", "diff", "--cached", "--name-status"});
+        staged_diff = capture_in_scope(std::vector<std::string>{"git", "diff", "--cached"});
+        unstaged_files = capture_in_scope(std::vector<std::string>{"git", "diff", "--name-status"});
+        unstaged_diff = capture_in_scope(std::vector<std::string>{"git", "diff"});
+        untracked_files =
+            capture_in_scope(std::vector<std::string>{"git", "ls-files", "--others", "--exclude-standard"});
     }
 
     // --except inverts the active filter. The branch order (staged, unstaged,
@@ -213,14 +232,15 @@ static void execute_git_dirty(view const& v, result& r) {
     // takes the staged branch.
     if (except) {
         if (filter_staged) {
-            unstaged_files = capture(std::vector<std::string>{"git", "diff", "--name-status"});
-            unstaged_diff = capture(std::vector<std::string>{"git", "diff"});
-            untracked_files = capture(std::vector<std::string>{"git", "ls-files", "--others", "--exclude-standard"});
+            unstaged_files = capture_in_scope(std::vector<std::string>{"git", "diff", "--name-status"});
+            unstaged_diff = capture_in_scope(std::vector<std::string>{"git", "diff"});
+            untracked_files =
+                capture_in_scope(std::vector<std::string>{"git", "ls-files", "--others", "--exclude-standard"});
             staged_files.clear();
             staged_diff.clear();
         } else if (filter_unstaged) {
-            staged_files = capture(std::vector<std::string>{"git", "diff", "--cached", "--name-status"});
-            staged_diff = capture(std::vector<std::string>{"git", "diff", "--cached"});
+            staged_files = capture_in_scope(std::vector<std::string>{"git", "diff", "--cached", "--name-status"});
+            staged_diff = capture_in_scope(std::vector<std::string>{"git", "diff", "--cached"});
             unstaged_files.clear();
             unstaged_diff.clear();
             untracked_files.clear();
@@ -231,6 +251,43 @@ static void execute_git_dirty(view const& v, result& r) {
             unstaged_diff.clear();
             untracked_files.clear();
         }
+    }
+
+    // The chain's exclusions drop whole files from every list and block.
+    auto keep = [&](std::string_view filepath) { return !filter.excluded(git_root / std::string(filepath)); };
+    auto filter_name_status = [&](std::string& list) {
+        if (filter.exclude().empty()) return;
+        std::string kept;
+        for (auto const& line : split_lines(list)) {
+            std::size_t const tab = line.find('\t');
+            std::string_view const filepath =
+                tab == std::string::npos ? std::string_view{} : std::string_view(line).substr(tab + 1);
+            if (filepath.empty() || keep(filepath)) {
+                kept += line;
+                kept += '\n';
+            }
+        }
+        while (!kept.empty() && kept.back() == '\n') kept.pop_back();
+        list = std::move(kept);
+    };
+    auto filter_plain = [&](std::string& list) {
+        if (filter.exclude().empty()) return;
+        std::string kept;
+        for (auto const& line : split_lines(list)) {
+            if (keep(line)) {
+                kept += line;
+                kept += '\n';
+            }
+        }
+        while (!kept.empty() && kept.back() == '\n') kept.pop_back();
+        list = std::move(kept);
+    };
+    filter_name_status(staged_files);
+    filter_name_status(unstaged_files);
+    filter_plain(untracked_files);
+    if (!filter.exclude().empty()) {
+        staged_diff = prompt::git::filter_diff_by_path(staged_diff, {}, filter.exclude());
+        unstaged_diff = prompt::git::filter_diff_by_path(unstaged_diff, {}, filter.exclude());
     }
 
     bool has_content = !staged_files.empty() || !unstaged_files.empty() || !untracked_files.empty();
@@ -253,6 +310,7 @@ static void execute_git_dirty(view const& v, result& r) {
         std::filesystem::path full = git_root / filepath;
         std::error_code ec;
         if (!std::filesystem::is_regular_file(full, ec) || ec) return;
+        if (filter.excluded(full)) return;
         if (track && dedup && scope.seen(full)) return;
         std::string name = full.filename().string();
         std::string content = read_file(full);

@@ -61,6 +61,10 @@ whole tree must stay clang-format clean.
 - A **sink** uses `prompt::register_sink(...)` instead (see "Sinks" below). It
   needs only its executor, help renderer and stream flag; the dispatcher owns
   the shared flags and the barrier ordering.
+- A prompt that **embeds file content** registers with `register_file_prompt`
+  (sets `emits_files`), and one that **changes the chain-wide file filter**
+  (`.files.exclude`, `.files.scope`) with `register_file_filter` (sets
+  `filters_files`); both serialize a batch so a later segment sees their facts.
 - `record` (the last `register_prompt`/`register_sink` argument, default `true`)
   opts a prompt out of the history store; the `.history*` family sets it to
   `false`, since browsing the store must not append to it. `takes_body` sits just
@@ -98,10 +102,11 @@ mutates chain state, which is what makes forked parallel segments safe.
   chain sequential. A forked segment sees the **declarations** collected before
   the batch (that is what they are for) but never a sibling's `r.published`
   artifacts: those are folded back by the parent once the batch completes, and
-  only later runs read them. A batch containing a file source (`emits_files`) is
-  therefore run **sequentially**, in argv order, with each finished segment's
-  artifacts merged into the next one's prior facts, which is what lets a later
-  file prompt skip what an earlier one emitted.
+  only later runs read them. A batch containing a file source (`emits_files`)
+  or a file-filter step (`filters_files`) is therefore run **sequentially**, in
+  argv order, with each finished segment's artifacts merged into the next one's
+  prior facts, which is what lets a later file prompt skip what an earlier one
+  emitted and see the filter an earlier `.files.exclude`/`.files.scope` set.
 
 ### Facts (`sdk/facts.hpp`)
 
@@ -139,10 +144,62 @@ re-emits a file for a continuation read like `.read X --offset 100`. Facts are
 deliberately opt-in: add a key when two prompts genuinely cannot work it out
 from their own arguments, not as a general channel.
 
+The chain-wide file filter rides the same channel: `.files.exclude` publishes
+`keys::excluded_files` (`files.excluded`, newline-separated patterns that
+accumulate) and `.files.scope` publishes `keys::file_root` (`files.root`, an
+absolute directory, last writer wins). Every file prompt builds a
+`file_filter` from `v.prior` (`sdk/file_filter.hpp`) and applies it before
+`file_scope` dedup and emission; a filter step registers with
+`register_file_filter` (which sets `prompt_descriptor::filters_files`, also
+serializing a batch). See "Chain-wide file filter" below.
+
 The fork wire (`sdk/wire.hpp`) carries a `segment_outcome` — stdout, stderr, the
 separate stderr buffer, the published facts, the output flags and the exit
 status — as one length-prefixed blob per child; `drain_all()` polls every child
 pipe at once instead of draining them in turn.
+
+## Chain-wide file filter (`.files.exclude`, `.files.scope`)
+
+Two silent chain steps narrow what every later file prompt sees; they emit
+nothing (their report goes to stderr), so they never alter the context or the
+clipboard. `src/prompts/files_exclude.cpp` and `files_scope.cpp` register with
+`register_file_filter` (sets `prompt_descriptor::filters_files`, serializing a
+batch so a later `.files`/`.read` in it sees the fact).
+
+- **`.files.exclude [PATTERN…]`** publishes `keys::excluded_files`: the union of
+  the prior patterns and its own, newline-separated. A pattern is matched
+  against a file's absolute path, its path relative to the git root, its path
+  relative to `.files.scope`, and its basename (`*`/`?` via
+  `prompt::glob::match`). A wildcard-free pattern also names a directory (its
+  whole subtree is out) and, when it has no `/`, matches a directory component
+  anywhere in the path. With no PATTERN it opens `fzf -m` over the candidates
+  and excludes the picks. `--clear` drops every exclusion, `--list` prints them
+  on stderr.
+- **`.files.scope [DIRECTORY]`** publishes `keys::file_root` (absolute, last
+  writer wins). It becomes the default search path of `.grep`, `.glob`,
+  `.files.grep` and `.read.grep`, the candidate root of `.files`/`.git.files`'
+  picker, the first place a relative FILE argument is resolved, and an implicit
+  git pathspec for `.git-dirty`, `.git.diff`, `.git.worktree.*`, `.verify` and
+  `.commit`. With no DIRECTORY it opens `fzf -m` over the directories (plus the
+  scope itself). `--clear`/`--list` as above.
+
+`sdk/file_filter.hpp` is the shared read-only filter: `file_filter::from(prior,
+env)` builds it from the facts, `excluded(path)` matches the patterns,
+`resolve(env, arg)` tries the scope before the normal resolver,
+`candidates()`/`directories()` produce the picker's (git-listed or walked)
+entries minus the excluded ones, and `rg_globs()`/`grep_excludes()` translate
+the patterns into `rg -g '!…'` / GNU grep `--exclude`/`--exclude-dir` flags.
+`select_files(env, filter)` and `select_directories(env, filter)` pipe those
+candidates to `fzf -m`; callers keep the bare `select_files(env)` when the
+filter is empty so `$FZF_DEFAULT_COMMAND` still applies. `core/glob.hpp`'s
+`prompt::glob::match`/`has_wildcard` is the one matcher, shared with
+`core/git.cpp`'s diff path filter. The reach is every prompt that selects or
+embeds files (`.files`, `.read`, `.files.grep`/`.read.grep`, `.grep`, `.glob`,
+`.git.files`, `.git-dirty`, `.git.diff`, `.git.worktree.files`/`.diff`,
+`.verify`, `.commit`, `.paths`, `.clang-tidy`, `.compress`). Instructions-only
+prompts (`.bigo`, `.plan`, `.docstring`) take no FILE arguments and are not
+filtered. Known limitation: `.each`/`.exec` child runs start from a fresh fact
+store, so they do not inherit the exclusions or the scope.
 
 ## Prompt files (`prompt debug.prompt`)
 
@@ -718,6 +775,15 @@ Use these instead of re-open-coding the same loops:
   `seen(path)`, `mark(path)` and `fact()` (the ordered union to publish). A file
   prompt constructs it from `v.prior`, skips `seen()` files, marks what it emits
   and publishes `fact()`; `--no-dedup` (`opts.dedup == false`) bypasses the skip.
+- `file_filter.hpp`: the chain-wide file selection filter behind
+  `keys::excluded_files`/`keys::file_root` — `file_filter::from(prior, env)`,
+  `empty()`/`has_root()`/`root()`/`exclude()`, `excluded(path)`,
+  `resolve(env, arg)`, `candidates()`/`directories()`,
+  `rg_globs()`/`grep_excludes()` and `exclude_fact(patterns)`; plus
+  `select_files(env, filter)`/`select_directories(env, filter)` and
+  `display_path(env, path)`. See "Chain-wide file filter" above.
+- `core/glob.hpp`: `prompt::glob::match(pattern, text)` (the `*`/`?` matcher
+  shared with `core/git.cpp`) and `has_wildcard(pattern)`.
 - `embed.hpp`: `infer_lang` (`std::string_view`), `trim_context`,
   `trim_context_nl`, `head_output`, `read_file`, `number_lines(text, numbered)`
   (the `N | line` prefixing `--num` enables), `embed_file`,

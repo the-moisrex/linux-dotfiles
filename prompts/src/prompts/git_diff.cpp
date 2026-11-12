@@ -1,7 +1,9 @@
 #include "../core/fs.hpp"
+#include "../core/git.hpp"
 #include "../core/process.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <cstddef>
 #include <filesystem>
@@ -70,14 +72,27 @@ static void execute_git_diff(view const& v, result& r) {
     }
 
     auto files = positional_args(v);
+    file_filter const filter = file_filter::from(v.prior, v.env);
 
     std::filesystem::path git_root = v.env.git_root;
+
+    // A scope is an implicit pathspec.
+    std::string spec;
+    if (filter.has_root() && !git_root.empty()) {
+        spec = filter.root().lexically_relative(git_root).generic_string();
+        if (spec == ".") spec.clear();
+    }
 
     std::string output;
     if (!files.empty()) {
         std::vector<std::string> args = {"git", "diff", "--"};
-        for (auto const& f : files) args.push_back(f);
+        for (auto const& f : files) {
+            if (!filter.excluded(git_root / f)) args.push_back(f);
+        }
         std::string diff_output = strip_trailing_newlines(git_raw(args));
+        if (!filter.exclude().empty()) {
+            diff_output = prompt::git::filter_diff_by_path(diff_output, {}, filter.exclude());
+        }
         if (!diff_output.empty()) {
             output += "Diffs:\n\n```diff\n";
             output += trim_context_nl(diff_output, opts.head_lines);
@@ -88,9 +103,21 @@ static void execute_git_diff(view const& v, result& r) {
             return;
         }
     } else {
-        std::string unstaged_diff = strip_trailing_newlines(git_raw(std::vector<std::string>{"git", "diff"}));
-        std::string untracked = git_raw(std::vector<std::string>{"git", "ls-files", "--others", "--exclude-standard"});
+        auto diff_args = std::vector<std::string>{"git", "diff"};
+        auto untracked_args = std::vector<std::string>{"git", "ls-files", "--others", "--exclude-standard"};
+        if (!spec.empty()) {
+            diff_args.emplace_back("--");
+            diff_args.push_back(spec);
+            untracked_args.emplace_back("--");
+            untracked_args.push_back(spec);
+        }
+        std::string unstaged_diff = strip_trailing_newlines(git_raw(diff_args));
+        std::string untracked = git_raw(untracked_args);
         std::string untracked_stripped = strip_trailing_newlines(untracked);
+
+        if (!filter.exclude().empty()) {
+            unstaged_diff = prompt::git::filter_diff_by_path(unstaged_diff, {}, filter.exclude());
+        }
 
         if (!unstaged_diff.empty()) {
             output += "Unstaged changes:\n\n```diff\n";
@@ -109,7 +136,7 @@ static void execute_git_diff(view const& v, result& r) {
                                                                  : untracked_stripped.substr(start, nl - start);
                 std::filesystem::path full = git_root / filepath;
                 std::error_code ec;
-                if (!filepath.empty() && std::filesystem::is_regular_file(full, ec) && !ec) {
+                if (!filepath.empty() && std::filesystem::is_regular_file(full, ec) && !ec && !filter.excluded(full)) {
                     std::string name = std::filesystem::path(filepath).filename().string();
                     std::string_view lang = infer_lang(name);
                     std::string content = read_file(full);

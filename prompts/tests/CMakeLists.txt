@@ -67,6 +67,21 @@ add_test(NAME grep_finds
     COMMAND $<TARGET_FILE:prompt> grep --include "*.txt" one ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 set_tests_properties(grep_finds PROPERTIES PASS_REGULAR_EXPRESSION "numbered\\.txt:")
 
+# `.repo`: the default compact format groups files per directory and must not
+# emit the box-drawing tree; `--format paths` is the plain `git ls-files` list.
+add_test(NAME repo_compact
+    COMMAND sh -c "$<TARGET_FILE:prompt> repo tests/fixtures | grep -q 'fixtures: .*numbered\\.txt' && ! $<TARGET_FILE:prompt> repo tests/fixtures | grep -q '├──'")
+set_tests_properties(repo_compact PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_test(NAME repo_paths
+    COMMAND sh -c "$<TARGET_FILE:prompt> repo --format paths tests/fixtures | grep -qx 'tests/fixtures/numbered.txt'")
+set_tests_properties(repo_paths PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_test(NAME repo_dirs
+    COMMAND $<TARGET_FILE:prompt> repo --format dirs tests/fixtures)
+set_tests_properties(repo_dirs PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    PASS_REGULAR_EXPRESSION "tests/fixtures/: 2 files")
+
 add_test(NAME tools_names COMMAND $<TARGET_FILE:prompt> tools --names)
 set_tests_properties(tools_names PROPERTIES PASS_REGULAR_EXPRESSION "glob")
 
@@ -312,6 +327,19 @@ add_test(NAME file_scope COMMAND test_file_scope)
 # `--no-dedup` re-emits it, and a diff-only mode does not count.
 add_test(NAME file_dedup
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_file_dedup.sh $<TARGET_FILE:prompt>)
+
+# The chain-wide file selection filter: the pattern matching (basename, path,
+# directory, absolute), the scope resolution and the published union.
+add_executable(test_file_filter test_file_filter.cpp)
+target_link_libraries(test_file_filter PRIVATE prompt_lib)
+target_include_directories(test_file_filter PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME file_filter COMMAND test_file_filter)
+
+# End-to-end `.files.exclude`/`.files.scope`: the filter reaches `.files`,
+# `.read.grep`, `.grep`, `.glob`, `.git-dirty`, `.git.diff` and `.commit`, and
+# the fzf picker (a stub) feeds the exclusion.
+add_test(NAME file_filter_roundtrip
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_file_filter.sh $<TARGET_FILE:prompt>)
 
 # End-to-end smoke: `--complete` answers from the prompt's own help (flags) and
 # its own code (flag values) without running the prompt or the network.

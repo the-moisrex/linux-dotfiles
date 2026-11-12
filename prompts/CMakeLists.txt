@@ -105,6 +105,7 @@ add_library(prompt_lib OBJECT
     src/sdk/function.cpp
     src/sdk/embed.cpp
     src/sdk/file_scope.cpp
+    src/sdk/file_filter.cpp
     src/sdk/args.cpp
     src/sdk/sink.cpp
     src/sdk/agent.cpp

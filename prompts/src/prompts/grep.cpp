@@ -1,5 +1,6 @@
 #include "../core/process.hpp"
 #include "../sdk/errors.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include "../sdk/schema.hpp"
 #include "../sdk/stage.hpp"
@@ -16,7 +17,7 @@ namespace {
 
 struct grep_options {
     std::string pattern;
-    std::string path = ".";
+    std::string path;
     bool ignore_case = false;
     std::vector<std::string> include;
     std::size_t max = 0;
@@ -50,7 +51,7 @@ grep_options parse_grep(view const& v) {
             throw usage_error{"grep: unknown option " + std::string(arg)};
         } else if (opts.pattern.empty()) {
             opts.pattern = std::string(arg);
-        } else if (opts.path == ".") {
+        } else if (opts.path.empty()) {
             opts.path = std::string(arg);
         } else {
             throw usage_error{"grep: too many arguments (PATTERN [PATH])"};
@@ -60,13 +61,17 @@ grep_options parse_grep(view const& v) {
     return opts;
 }
 
-std::string run_grep(grep_options const& opts) {
+std::string run_grep(grep_options const& opts, file_filter const& filter) {
     if (process::run_script("command -v rg >/dev/null 2>&1").exit_code == 0) {
         std::vector<std::string> argv{
             "rg", "--line-number", "--no-heading", "--color", "never", "--with-filename", "--sort", "path",
         };
         if (opts.ignore_case) argv.emplace_back("-i");
         for (auto const& glob : opts.include) {
+            argv.emplace_back("-g");
+            argv.emplace_back(glob);
+        }
+        for (auto const& glob : filter.rg_globs()) {
             argv.emplace_back("-g");
             argv.emplace_back(glob);
         }
@@ -82,10 +87,15 @@ std::string run_grep(grep_options const& opts) {
     }
     // Fallback: recursive grep. `-I` skips binaries, `-n` numbers lines. The
     // include globs are a ripgrep nicety; the plain recursive form is the
-    // useful fallback.
-    std::string script = opts.ignore_case ? "grep -rnIi " : "grep -rnI ";
-    script += R"(-e "$1" "$2" 2>/dev/null)";
-    return process::run_script(script, {"grep", opts.pattern, opts.path}).stdout_data;
+    // useful fallback. GNU grep's --exclude/--exclude-dir carry the basename
+    // exclusions; a path-shaped one is left to the prompts that can filter.
+    std::vector<std::string> argv{"grep", "-rnI"};
+    if (opts.ignore_case) argv.emplace_back("-i");
+    for (auto const& flag : filter.grep_excludes()) argv.push_back(flag);
+    argv.emplace_back("-e");
+    argv.emplace_back(opts.pattern);
+    argv.emplace_back(opts.path);
+    return process::command(argv).discard_stderr().run().stdout_data;
 }
 
 void complete_grep(completion_request const& req, std::ostream& os) {
@@ -118,8 +128,10 @@ schema::tool const k_grep_tool = grep_schema();
 } // namespace
 
 static void execute_grep(view const& v, result& r) {
-    grep_options const opts = parse_grep(v);
-    std::string out = run_grep(opts);
+    file_filter const filter = file_filter::from(v.prior, v.env);
+    grep_options opts = parse_grep(v);
+    if (opts.path.empty()) opts.path = filter.has_root() ? filter.root().string() : ".";
+    std::string out = run_grep(opts, filter);
 
     if (opts.head > 0) {
         std::size_t lines = 0;
@@ -143,7 +155,8 @@ static void render_help_grep(std::ostream& os) {
 Search the contents of files under PATH (default: the current directory) for the
 regular expression PATTERN, printing `path:line:text` per match via ripgrep
 (`rg`) and falling back to `grep -rnI`. Use `--include` to restrict the files
-searched; binary files are skipped.
+searched; binary files are skipped. `.files.scope` becomes the default PATH and
+`.files.exclude` patterns are skipped.
 
 Examples:
   prompt grep 'TODO|FIXME' --include '*.cpp' prompts/src

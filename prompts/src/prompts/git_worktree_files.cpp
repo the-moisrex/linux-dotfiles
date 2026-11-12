@@ -2,6 +2,7 @@
 #include "../core/process.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <cstddef>
@@ -123,6 +124,13 @@ static void execute_git_worktree_files(view const& v, result& r) {
 
     base_branch = detect_base_branch(base_branch);
 
+    file_filter const filter = file_filter::from(v.prior, v.env);
+    std::string spec;
+    if (filter.has_root() && !v.env.git_root.empty()) {
+        spec = filter.root().lexically_relative(v.env.git_root).generic_string();
+        if (spec == ".") spec.clear();
+    }
+
     std::vector<std::string> changed_files;
     if (!files.empty()) {
         changed_files = files;
@@ -135,7 +143,13 @@ static void execute_git_worktree_files(view const& v, result& r) {
         std::vector<std::string> git_cmd = {"git", "diff"};
         for (auto const& a : diff_args) git_cmd.push_back(a);
         git_cmd.emplace_back("--name-only");
+        git_cmd.emplace_back("--");
+        if (!spec.empty()) git_cmd.push_back(spec);
         changed_files = word_split(git_raw(git_cmd));
+    }
+
+    if (!filter.exclude().empty()) {
+        std::erase_if(changed_files, [&](std::string const& file) { return filter.excluded(v.env.git_root / file); });
     }
 
     if (changed_files.empty()) {
@@ -162,6 +176,7 @@ static void execute_git_worktree_files(view const& v, result& r) {
             continue;
         }
         if (opts.dedup && scope.seen(*resolved)) continue;
+        if (filter.excluded(*resolved)) continue;
 
         auto rel = fs::relative_path(*resolved, git_root);
         auto lang = infer_lang(resolved->filename().string());

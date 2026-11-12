@@ -19,7 +19,7 @@ If the supplied context is insufficient to specify a safe edit, say exactly what
 }
 
 static void render_help_cli_patch(std::ostream& os) {
-    os << file_usage_help(".cli.patch") << R"EOF(
+    os << file_usage_help("cli.patch") << R"EOF(
 Generate a paste-ready CLI script that applies repository changes directly instead of applying a patch or git diff.
 
 Pipe in a change request or diff, and optionally supply files for the AI to
@@ -29,7 +29,7 @@ Options:
 )EOF" << file_options_help("the embedded files", true);
 }
 
-bool const registered = prompt::register_prompt(".cli.patch",
+bool const registered = prompt::register_prompt("cli.patch",
                                                 "Generate a paste-ready CLI script that applies repository changes "
                                                 "directly instead of applying a patch or git diff.",
                                                 &execute_cli_patch, &render_help_cli_patch);

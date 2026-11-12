@@ -1,6 +1,7 @@
 #include "../core/git.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <algorithm>
 #include <format>
@@ -103,6 +104,15 @@ static void execute_verify(view const& v, result& r) {
     }
     auto parsed = parse_verify_args(pos_args);
     auto const& opts = parsed.opts;
+
+    // The chain-wide filter: exclusions join --exclude, and a scope becomes an
+    // implicit --only prefix.
+    file_filter const filter = file_filter::from(v.prior, v.env);
+    for (auto const& pattern : filter.exclude()) parsed.opts.exclude.push_back(pattern);
+    if (filter.has_root() && !v.env.git_root.empty()) {
+        auto spec = filter.root().lexically_relative(v.env.git_root).generic_string();
+        if (!spec.empty() && spec != ".") parsed.opts.only.push_back(spec + "/*");
+    }
 
     // Prompt-only: emit just the instructions, skip git/context entirely.
     if (opts.prompt_only) {

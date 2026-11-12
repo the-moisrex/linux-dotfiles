@@ -2,6 +2,7 @@
 #include "../core/process.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <cstddef>
 #include <format>
@@ -71,6 +72,15 @@ Keep it specific and practical, not generic. Only return copyable commit message
 static void execute_commit(view const& v, result& r) {
     auto head_lines = head_lines_or_throw(v);
     auto opts = parse_commit_options(positional_args(v));
+
+    // The chain-wide filter: exclusions join --exclude, and a scope becomes an
+    // implicit --only prefix.
+    file_filter const filter = file_filter::from(v.prior, v.env);
+    for (auto const& pattern : filter.exclude()) opts.exclude.push_back(pattern);
+    if (filter.has_root() && !v.env.git_root.empty()) {
+        auto spec = filter.root().lexically_relative(v.env.git_root).generic_string();
+        if (!spec.empty() && spec != ".") opts.only.push_back(spec + "/*");
+    }
 
     // Prompt-only: emit just the instructions, skip git/context entirely.
     if (opts.prompt_only) {

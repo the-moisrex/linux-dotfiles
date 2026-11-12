@@ -4,6 +4,7 @@
 #include "../sdk/embed.hpp"
 #include "../sdk/errors.hpp"
 #include "../sdk/facts.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/file_scope.hpp"
 #include "../sdk/project.hpp"
 #include "../sdk/prompt_registry.hpp"
@@ -160,6 +161,7 @@ static void execute_compress(view const& v, result& r) {
                 if (std::filesystem::is_regular_file(literal, ec)) resolved = literal;
             }
             if (!resolved) throw usage_error{"compress: no such file: " + std::string(arg)};
+            if (file_filter::from(v.prior, v.env).excluded(*resolved)) continue;
             files.push_back(*resolved);
         }
     }
@@ -255,6 +257,7 @@ static void execute_compress_delegate(view const& v, result& r) {
                 if (std::filesystem::is_regular_file(literal, ec)) resolved = literal;
             }
             if (!resolved) throw usage_error{"compress.delegate: no such file: " + std::string(arg)};
+            if (file_filter::from(v.prior, v.env).excluded(*resolved)) continue;
             files.push_back(*resolved);
         }
     }

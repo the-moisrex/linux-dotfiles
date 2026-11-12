@@ -1,69 +1,44 @@
-#include "../sdk/args.hpp"
-#include "../sdk/embed.hpp"
 #include "../sdk/prompt_registry.hpp"
-#include <filesystem>
+#include <ostream>
 #include <string>
-#include <unistd.h>
 
 namespace prompt::prompts {
 
-static void execute_bigo(view const& v, result& r) {
-    auto opts = file_options_or_throw(v);
+static void render_help_bigo(std::ostream& os);
 
-    std::string output =
-        R"PROMPT(Calculate the Big O notation for the time and space complexity of the following algorithms.
+// The Big O instructions. Deliberately data-free: it takes no arguments and
+// embeds nothing, so `prompt .files a.cpp .bigo` adds the code exactly once
+// (from `.files`) and then these instructions.
+static void execute_bigo(view const& v, result& r) {
+    if (!v.args.empty()) {
+        throw usage_error{"prompt bigo: takes no arguments — it only prints the Big O instructions.\n"
+                          "Chain it after a file prompt, e.g. `prompt .files a.cpp .bigo`.\n" +
+                          help_text(render_help_bigo)};
+    }
+
+    r.out =
+        R"PROMPT(Calculate the Big O notation for the time and space complexity of the algorithms in the prompt.
 Provide a clear step-by-step breakdown of your reasoning.
 Explicitly define what any variables (e.g., N, M, V, E) represent in the context of the inputs.
 If there are multiple functions or methods, analyze each one individually.
 ALWAYS format your Big O notations using math delimiters, such as \mathcal{O}(N) or \mathcal{O}(N \log N).
 )PROMPT";
-    output += '\n';
-
-    // bigo.sh guards its fzf fallback with `[ $# -eq 0 ]`, and because
-    // parse_arguments shifts only its own (function-local) positional
-    // parameters, $# here is the ORIGINAL argument count — flags included.
-    // Its output is stored in $@ but the loop iterates ARGS, so the fzf
-    // result is discarded; running select_files only reproduces fzf's
-    // stderr ("inappropriate ioctl for device" without a tty).
-    if (v.args.empty()) {
-        (void)select_files(v.env);
-    }
-
-    std::string error;
-    for (auto const& arg : positional_args(v)) {
-        auto resolved = resolve_input_file(v.env, arg);
-        if (!resolved) {
-            error += std::format("prompt bigo: file not found: {}\n", arg);
-            continue;
-        }
-        if (::access(resolved->c_str(), R_OK) != 0) {
-            error += "prompt bigo: file not readable: \"" + std::string(arg) + "\"; resolved to \"" +
-                     resolved->string() + "\"\n";
-            continue;
-        }
-        output += std::format("File: {}\n\n```{}\n", resolved->filename().string(), infer_lang(*resolved));
-        output += number_lines(trim_context_nl(read_file(*resolved), opts.head_lines), opts.numbered);
-        output += "\n```\n";
-    }
-
-    r.out = std::move(output);
-    r.err = std::move(error);
 }
 
 static void render_help_bigo(std::ostream& os) {
-    os << file_usage_help("bigo") << R"EOF(
-Asks the AI to calculate the Big O time and space complexity of the provided algorithms.
+    os << R"EOF(Usage: prompt bigo
 
-Options:
-)EOF" << file_options_help("the embedded context");
+Asks the AI to calculate the Big O time and space complexity of the algorithms in the prompt. This prompt carries no data and takes no arguments: chain it after a file prompt, e.g. `prompt .files a.cpp .bigo`.
+)EOF";
 }
 
 // This file is the prompt: it implements it and registers it at static-init time
 // (no central list — see sdk/prompt_registry.hpp).
 bool const registered =
     prompt::register_prompt("bigo",
-                            "Asks the AI to calculate the Big O time and space complexity of the provided "
-                            "algorithms.",
+                            "Asks the AI to calculate the Big O time and space complexity of the algorithms in "
+                            "the prompt. This prompt carries no data and takes no arguments: chain it after a "
+                            "file prompt, e.g. `prompt .files a.cpp .bigo`.",
                             &execute_bigo, &render_help_bigo);
 
 } // namespace prompt::prompts

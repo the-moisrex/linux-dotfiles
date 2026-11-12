@@ -1,6 +1,7 @@
 #include "../core/fs.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <cstddef>
@@ -97,16 +98,17 @@ static void execute_git_files(view const& v, result& r) {
     auto opts = file_options_or_throw(v);
 
     auto file_args = positional_args(v);
+    file_filter const filter = file_filter::from(v.prior, v.env);
 
     // Resolve inputs. With no args the script falls back to `select_files`
     // (fzf -m); the native dispatcher wires select_files(v.env) to that.
     std::vector<std::filesystem::path> selected;
     std::string errors;
     if (file_args.empty()) {
-        selected = select_files(v.env);
+        selected = filter.empty() ? select_files(v.env) : select_files(v.env, filter);
     } else {
         for (auto const& arg : file_args) {
-            auto resolved = resolve_input_file(v.env, arg);
+            auto resolved = filter.resolve(v.env, arg);
             if (!resolved) {
                 errors += std::format("prompt git.files: file not found: {}\n", arg);
                 continue;
@@ -127,6 +129,7 @@ static void execute_git_files(view const& v, result& r) {
     file_scope scope(v.prior);
     for (auto const& file : selected) {
         if (!std::filesystem::exists(file) || !std::filesystem::is_regular_file(file)) continue;
+        if (filter.excluded(file)) continue;
         if (opts.dedup && scope.seen(file)) continue;
 
         auto rel = fs::relative_path(file, git_root);

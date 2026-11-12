@@ -1,35 +1,23 @@
-#include "../sdk/args.hpp"
-#include "../sdk/embed.hpp"
 #include "../sdk/prompt_registry.hpp"
-#include <filesystem>
+#include <ostream>
 #include <string>
-#include <vector>
 
 namespace prompt::prompts {
 
-namespace {
+static void render_help_plan(std::ostream& os);
 
-// The embed_file shape this prompt uses differs from the inline loops the
-// other prompts use (leading blank line, no trailing one).
-std::string embed_plan_file(std::filesystem::path const& path, file_options opts) {
-    if (!std::filesystem::is_regular_file(path)) return {};
-
-    std::string name = path.filename().string();
-    std::string output;
-    output += '\n';
-    output += std::format("File: {}\n```{}\n", name, infer_lang(path));
-    output += number_lines(trim_context_nl(read_file(path), opts.head_lines), opts.numbered);
-    output += "```\n";
-    return output;
-}
-
-} // namespace
-
+// The plan-mode instructions. Deliberately data-free: it takes no arguments and
+// embeds nothing, so `prompt .files a.cpp .plan` adds the code exactly once
+// (from `.files`) and then these instructions.
 static void execute_plan(view const& v, result& r) {
-    auto opts = file_options_or_throw(v);
+    if (!v.args.empty()) {
+        throw usage_error{"prompt plan: takes no arguments — it only prints the plan-mode instructions.\n"
+                          "Chain it after a file prompt, e.g. `prompt .files a.cpp .plan`.\n" +
+                          help_text(render_help_plan)};
+    }
 
-    std::string output;
-    output += R"HELP(You are in PLAN MODE. Your goal is to produce a detailed, decision-complete
+    r.out =
+        R"HELP(You are in PLAN MODE. Your goal is to produce a detailed, decision-complete
 implementation plan before writing any code.
 
 Work through these phases in order. Ask the user questions at any point when
@@ -91,48 +79,24 @@ Produce a structured plan with these sections:
 - Keep the plan concise enough to scan quickly but detailed enough to
   execute without further questions.
 )HELP";
-    // The heredoc ends with a blank line before its terminator.
-    output += '\n';
-
-    std::string error;
-    for (auto const& arg : positional_args(v)) {
-        // plan.sh: resolve_input_file first, then embed_file on the result.
-        auto resolved = resolve_input_file(v.env, arg);
-        std::filesystem::path file(arg);
-        if (resolved && std::filesystem::is_regular_file(*resolved)) {
-            output += embed_plan_file(*resolved, opts);
-        } else if (std::filesystem::is_regular_file(file)) {
-            output += embed_plan_file(file, opts);
-        } else {
-            error += std::format("Warning: File not found: {}\n", arg);
-        }
-    }
-
-    r.out = std::move(output);
-    r.err = std::move(error);
 }
 
 static void render_help_plan(std::ostream& os) {
-    os << file_usage_help("plan", "[FILE...]", "echo \"task description\"") << R"EOF(
-Generates a structured plan mode prompt for an AI assistant.
-The AI will be instructed to ask clarifying questions, analyze provided code,
-and produce a detailed implementation plan before writing any code.
-Designed for chat mode where the AI cannot access files directly.
+    os << R"EOF(Usage: prompt plan
 
-Use this when you want the AI to plan before implementing.
+Generates a structured plan mode prompt for an AI assistant. The AI is instructed to ask clarifying questions, analyze the code in the prompt, and produce a detailed implementation plan before writing any code.
 
-Options:
-)EOF" << file_options_help("embedded context files");
+This prompt carries no data and takes no arguments: chain it after a file prompt, e.g. `prompt .files a.cpp .plan`. Designed for chat mode where the AI cannot access files directly.
+)EOF";
 }
 
 // This file is the prompt: it implements it and registers it at static-init time
 // (no central list — see sdk/prompt_registry.hpp).
 bool const registered =
     prompt::register_prompt("plan",
-                            "Generates a structured plan mode prompt for an AI assistant. The AI will be "
-                            "instructed to ask clarifying questions, analyze provided code, and produce a "
-                            "detailed implementation plan before writing any code. Designed for chat mode "
-                            "where the AI cannot access files directly.",
+                            "Generates a structured plan mode prompt for an AI assistant. The AI is instructed "
+                            "to ask clarifying questions, analyze the code in the prompt, and produce a detailed "
+                            "implementation plan before writing any code.",
                             &execute_plan, &render_help_plan);
 
 } // namespace prompt::prompts

@@ -68,6 +68,13 @@ inline constexpr std::string_view focus = "prompt.focus";
 // `.read.grep X .files.grep X .files X .read X` embeds each file once.
 inline constexpr std::string_view files = "files.emitted";
 
+// The chain-wide file selection filter: newline-separated exclusion patterns
+// (paths, basenames, globs, directories) published by `.files.exclude`, and the
+// absolute search root published by `.files.scope`. Every file prompt reads
+// them through `sdk/file_filter.hpp`.
+inline constexpr std::string_view excluded_files = "files.excluded";
+inline constexpr std::string_view file_root = "files.root";
+
 // The detected project shape, published by `.project` and re-derived on demand
 // by `.compress` through `prompt::project::detect`. `build_dir` is a path, the
 // rest are `prompt::project` enum names.

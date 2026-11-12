@@ -225,11 +225,13 @@ struct segment {
     std::span<std::string_view const> body;
 };
 
-// A batch containing a file source must run in argv order: each file prompt
-// publishes the files it emitted (`keys::files`) and a later one skips them.
-// Non-file-source batches keep the parallel path.
-bool any_emits_files(std::span<segment const> segs) {
-    return std::ranges::any_of(segs, [](segment const& seg) { return seg.desc->emits_files; });
+// A batch containing a file source or a file-filter step must run in argv
+// order: each file prompt publishes the files it emitted (`keys::files`) and a
+// later one skips them, and `.files.exclude`/`.files.scope` publish the filter
+// a later file prompt reads. Other batches keep the parallel path.
+bool any_sequential(std::span<segment const> segs) {
+    return std::ranges::any_of(segs,
+                               [](segment const& seg) { return seg.desc->emits_files || seg.desc->filters_files; });
 }
 
 void write_segment(int fd, prompt::segment_outcome const& outcome) {
@@ -706,7 +708,7 @@ Notes:
         // Piped stdin is shared with a spend-once rule, so keep that case
         // sequential. Without piped stdin the segments are independent and run
         // in parallel — unless one of them emits files, which needs argv order.
-        bool const parallel = count > 1 && !stdin.available() && !any_emits_files(segments);
+        bool const parallel = count > 1 && !stdin.available() && !any_sequential(segments);
         if (parallel) {
             auto declarations = prior_for_batch();
             outcomes = run_parallel(
@@ -798,7 +800,7 @@ Notes:
         std::size_t const size = run.end - run.begin;
         std::vector<prompt::segment_outcome> batch(size);
         auto const run_segments = std::span<segment const>(segments).subspan(run.begin, size);
-        bool const parallel = size > 1 && !stdin.available() && !any_emits_files(run_segments);
+        bool const parallel = size > 1 && !stdin.available() && !any_sequential(run_segments);
         if (parallel) {
             batch = run_parallel(run_segments,
                                  [&](segment const& seg) { return batch_view(seg, batch_context, declarations, {}); });

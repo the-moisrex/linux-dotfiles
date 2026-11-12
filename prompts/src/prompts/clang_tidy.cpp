@@ -2,6 +2,7 @@
 #include "../core/process.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <array>
 #include <filesystem>
@@ -41,10 +42,11 @@ static void execute_clang_tidy(view const& v, result& r) {
     // displays "$*" — the MAIN positional params, which parse_arguments never
     // touches (a bash function's `set --`/`shift` is local). So `$*` keeps
     // --head verbatim. The `if [ $# -eq 0 ]` guard tests the raw arg count.
+    file_filter const filter = file_filter::from(v.prior, v.env);
     std::vector<std::string> run_args;     // ARGS
     std::vector<std::string> display_args; // $*
     if (v.args.empty()) {
-        auto selected = select_files(v.env);
+        auto selected = filter.empty() ? select_files(v.env) : select_files(v.env, filter);
         if (selected.empty()) {
             r.out.clear();
             r.err = "No files specified or selected.\n";
@@ -55,6 +57,17 @@ static void execute_clang_tidy(view const& v, result& r) {
     } else {
         for (std::string_view arg : v.args) display_args.emplace_back(arg);
         run_args = file_args;
+    }
+
+    // The chain-wide exclusions drop a file from both the run and the display.
+    if (!filter.exclude().empty()) {
+        std::erase_if(run_args, [&](std::string const& a) { return filter.excluded(a); });
+        std::erase_if(display_args, [&](std::string const& a) { return filter.excluded(a); });
+        if (run_args.empty() && display_args.empty()) {
+            r.out.clear();
+            r.err = "No files left after the chain's exclusions.\n";
+            return;
+        }
     }
 
     // find_build_dir: scan $PWD then the git root for a compile_commands.json.

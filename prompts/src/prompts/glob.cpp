@@ -1,9 +1,11 @@
 #include "../core/process.hpp"
 #include "../sdk/errors.hpp"
+#include "../sdk/file_filter.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include "../sdk/schema.hpp"
 #include "../sdk/stage.hpp"
 #include <cstddef>
+#include <filesystem>
 #include <format>
 #include <ostream>
 #include <string>
@@ -42,7 +44,6 @@ glob_options parse_glob(view const& v) {
             throw usage_error{"glob: at most one PATTERN"};
         }
     }
-    if (opts.path.empty()) opts.path = ".";
     return opts;
 }
 
@@ -51,22 +52,51 @@ bool have_rg() {
     return res.exit_code == 0;
 }
 
-std::string run_glob(glob_options const& opts) {
+std::string run_glob(glob_options const& opts, file_filter const& filter) {
+    std::string out;
+    bool ran = false;
     if (have_rg()) {
         std::vector<std::string> argv{"rg", "--files", "--color", "never", "--sort", "path"};
         if (!opts.pattern.empty() && opts.pattern != "*") {
             argv.emplace_back("-g");
             argv.emplace_back(opts.pattern);
         }
+        for (auto const& glob : filter.rg_globs()) {
+            argv.emplace_back("-g");
+            argv.emplace_back(glob);
+        }
         argv.emplace_back(opts.path);
         auto const res = process::command(argv).discard_stderr().run();
-        if (res.exit_code == 0 || res.exit_code == 1) return res.stdout_data;
+        if (res.exit_code == 0 || res.exit_code == 1) {
+            out = res.stdout_data;
+            ran = true;
+        }
     }
-    // Fallback: find only understands a basename glob, which is the common case.
-    std::string const name = opts.pattern.empty() ? "*" : opts.pattern;
-    auto const res = process::run_script(R"(find "$1" -type f -name "$2" 2>/dev/null | sort | sed 's|^\./||')",
-                                         {"glob", opts.path, name});
-    return res.stdout_data;
+    if (!ran) {
+        // Fallback: find only understands a basename glob, which is the common case.
+        std::string const name = opts.pattern.empty() ? "*" : opts.pattern;
+        auto const res = process::run_script(R"(find "$1" -type f -name "$2" 2>/dev/null | sort | sed 's|^\./||')",
+                                             {"glob", opts.path, name});
+        out = res.stdout_data;
+    }
+
+    if (filter.exclude().empty()) return out;
+
+    // The exclusion patterns are exact, so filter the listing in-process; a
+    // path-shaped pattern is not expressible as an `rg -g` glob reliably.
+    std::string kept;
+    std::size_t start = 0;
+    while (start <= out.size()) {
+        auto const end = out.find('\n', start);
+        std::string_view const line = std::string_view(out).substr(start, end == std::string::npos ? end : end - start);
+        if (!line.empty() && !filter.excluded(std::filesystem::path{std::string(line)})) {
+            kept += line;
+            kept += '\n';
+        }
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return kept;
 }
 
 void complete_glob(completion_request const& req, std::ostream& os) {
@@ -99,8 +129,10 @@ schema::tool const k_glob_tool = glob_schema();
 } // namespace
 
 static void execute_glob(view const& v, result& r) {
-    glob_options const opts = parse_glob(v);
-    std::string out = run_glob(opts);
+    file_filter const filter = file_filter::from(v.prior, v.env);
+    glob_options opts = parse_glob(v);
+    if (opts.path.empty()) opts.path = filter.has_root() ? filter.root().string() : ".";
+    std::string out = run_glob(opts, filter);
 
     if (opts.head > 0) {
         std::size_t lines = 0;
@@ -122,7 +154,8 @@ static void render_help_glob(std::ostream& os) {
 
 List the files matching PATTERN, sorted by path, using ripgrep (`rg --files -g`)
 and falling back to `find`. With no PATTERN every file is listed. Paths are
-printed as `rg` returns them (relative to DIR).
+printed as `rg` returns them (relative to DIR). `.files.scope` becomes the
+default DIR and `.files.exclude` patterns are skipped.
 
 Examples:
   prompt glob '**/*.cpp'
