@@ -302,6 +302,17 @@ add_test(NAME files_num
     COMMAND $<TARGET_FILE:prompt> files --num ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/numbered.txt)
 set_tests_properties(files_num PROPERTIES PASS_REGULAR_EXPRESSION "1 \\| one")
 
+# The chain-wide file record: parsing, canonical keys and the ordered union.
+add_executable(test_file_scope test_file_scope.cpp)
+target_link_libraries(test_file_scope PRIVATE prompt_lib)
+target_include_directories(test_file_scope PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME file_scope COMMAND test_file_scope)
+
+# End-to-end: a file named in several file prompts is embedded once,
+# `--no-dedup` re-emits it, and a diff-only mode does not count.
+add_test(NAME file_dedup
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_file_dedup.sh $<TARGET_FILE:prompt>)
+
 # End-to-end smoke: `--complete` answers from the prompt's own help (flags) and
 # its own code (flag values) without running the prompt or the network.
 add_test(NAME complete_flags COMMAND $<TARGET_FILE:prompt> metadata --complete --)

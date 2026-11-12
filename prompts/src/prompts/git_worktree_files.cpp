@@ -2,6 +2,7 @@
 #include "../core/process.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <cstddef>
 #include <optional>
@@ -148,6 +149,7 @@ static void execute_git_worktree_files(view const& v, result& r) {
 
     std::string output;
     std::string error;
+    file_scope scope(v.prior);
     for (auto const& file : changed_files) {
         auto resolved = resolve_input_file(v.env, file);
         if (!resolved) {
@@ -159,12 +161,14 @@ static void execute_git_worktree_files(view const& v, result& r) {
                      resolved->string() + "\"\n";
             continue;
         }
+        if (opts.dedup && scope.seen(*resolved)) continue;
 
         auto rel = fs::relative_path(*resolved, git_root);
         auto lang = infer_lang(resolved->filename().string());
         std::string raw = read_file(*resolved);
         if (strip_trailing_newlines(raw).empty()) continue;
 
+        scope.mark(*resolved);
         output += std::format("File {}", rel.string());
         if (opts.head_lines) output += " (first " + std::to_string(*opts.head_lines) + " lines)";
         output += "\n\n";
@@ -177,6 +181,7 @@ static void execute_git_worktree_files(view const& v, result& r) {
         r.err = std::move(error);
     }
     r.out = std::move(output);
+    r.published.set(keys::files, scope.fact());
 }
 
 static void render_help_git_worktree_files(std::ostream& os) {
@@ -194,7 +199,7 @@ Options:
 
 // This file is the prompt: it implements it and registers it at static-init time
 // (no central list — see sdk/prompt_registry.hpp).
-bool const registered = prompt::register_prompt(
+bool const registered = prompt::register_file_prompt(
     "git.worktree.files",
     "Embeds files changed since the upstream branch as Markdown code blocks. By default, compares "
     "against the upstream tracking branch (or origin/main). Explicit FILE arguments restrict "

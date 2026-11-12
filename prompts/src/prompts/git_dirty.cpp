@@ -2,6 +2,7 @@
 #include "../core/process.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <cstddef>
 #include <cstdlib>
@@ -126,6 +127,7 @@ static void execute_git_dirty(view const& v, result& r) {
     bool output_diff = false;
     bool output_full = false;
     bool output_full_diff = false;
+    bool dedup = true;
 
     for (std::size_t i = 0; i < v.args.size();) {
         std::string_view a = v.args[i];
@@ -163,6 +165,9 @@ static void execute_git_dirty(view const& v, result& r) {
             ++i;
         } else if (a == "--full-diff" || a == "-F") {
             output_full_diff = true;
+            ++i;
+        } else if (a == kNoDedupFlag) {
+            dedup = false;
             ++i;
         } else {
             throw soft_error{"prompt git-dirty: unknown option: " + std::string(a) +
@@ -238,14 +243,20 @@ static void execute_git_dirty(view const& v, result& r) {
     std::string output;
     output += '\n'; // the unconditional `echo` after the content check
 
+    file_scope scope(v.prior);
+
     // Reads GIT_ROOT/filepath as a full file block with the given heading
     // suffix (e.g. "(new)" or "(status: M)"); a no-op when the file is absent.
-    auto emit_file = [&](std::string const& filepath, std::string const& heading) {
+    // `track` marks a full-file emission for the chain-wide dedup; a diff-only
+    // mode passes false, since a diff is not the file's content.
+    auto emit_file = [&](std::string const& filepath, std::string const& heading, bool track) {
         std::filesystem::path full = git_root / filepath;
         std::error_code ec;
         if (!std::filesystem::is_regular_file(full, ec) || ec) return;
+        if (track && dedup && scope.seen(full)) return;
         std::string name = full.filename().string();
         std::string content = read_file(full);
+        if (track) scope.mark(full);
         output += std::format("File: {} {}\n", filepath, heading);
         output += '\n';
         output += std::format("```{}\n", infer_lang(name));
@@ -277,30 +288,30 @@ static void execute_git_dirty(view const& v, result& r) {
         }
         if (!untracked_files.empty()) {
             output += "Untracked files:\n\n";
-            for (auto const& filepath : split_lines(untracked_files)) emit_file(filepath, "(new)");
+            for (auto const& filepath : split_lines(untracked_files)) emit_file(filepath, "(new)", false);
         }
     } else if (output_full) {
         if (!staged_files.empty()) {
             output += "Staged files:\n\n";
             each_name_status(staged_files, [&](std::string const& st, std::string const& fp) {
-                emit_file(fp, "(status: " + st + ")");
+                emit_file(fp, "(status: " + st + ")", true);
             });
         }
         if (!unstaged_files.empty()) {
             output += "Unstaged files:\n\n";
             each_name_status(unstaged_files, [&](std::string const& st, std::string const& fp) {
-                emit_file(fp, "(status: " + st + ")");
+                emit_file(fp, "(status: " + st + ")", true);
             });
         }
         if (!untracked_files.empty()) {
             output += "Untracked files:\n\n";
-            for (auto const& filepath : split_lines(untracked_files)) emit_file(filepath, "(new)");
+            for (auto const& filepath : split_lines(untracked_files)) emit_file(filepath, "(new)", true);
         }
     } else if (output_full_diff) {
         if (!staged_files.empty()) {
             output += "Staged files:\n\n";
             each_name_status(staged_files, [&](std::string const& st, std::string const& fp) {
-                emit_file(fp, "(status: " + st + ")");
+                emit_file(fp, "(status: " + st + ")", true);
             });
             if (!staged_diff.empty()) {
                 output += std::format("Diffs:\n\n```diff\n{}```\n\n", trim_context_nl(staged_diff, head_lines));
@@ -309,7 +320,7 @@ static void execute_git_dirty(view const& v, result& r) {
         if (!unstaged_files.empty()) {
             output += "Unstaged files:\n\n";
             each_name_status(unstaged_files, [&](std::string const& st, std::string const& fp) {
-                emit_file(fp, "(status: " + st + ")");
+                emit_file(fp, "(status: " + st + ")", true);
             });
             if (!unstaged_diff.empty()) {
                 output += std::format("Diffs:\n\n```diff\n{}```\n\n", trim_context_nl(unstaged_diff, head_lines));
@@ -317,11 +328,12 @@ static void execute_git_dirty(view const& v, result& r) {
         }
         if (!untracked_files.empty()) {
             output += "Untracked files:\n\n";
-            for (auto const& filepath : split_lines(untracked_files)) emit_file(filepath, "(new)");
+            for (auto const& filepath : split_lines(untracked_files)) emit_file(filepath, "(new)", true);
         }
     }
 
     r.out = std::move(output);
+    r.published.set(keys::files, scope.fact());
 }
 
 static void render_help_git_dirty(std::ostream& os) {
@@ -361,7 +373,7 @@ EXAMPLES:
 
 // This file is the prompt: it implements it and registers it at static-init time
 // (no central list — see sdk/prompt_registry.hpp).
-bool const registered = prompt::register_prompt(
+bool const registered = prompt::register_file_prompt(
     "git-dirty",
     "Show uncommitted/changed files in the current Git repository. By default it lists all staged "
     "and unstaged changes (--all --files); the options below switch to diffs or full file contents.",

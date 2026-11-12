@@ -1,8 +1,10 @@
 #include "../compress/compress.hpp"
 #include "../core/fs.hpp"
+#include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
 #include "../sdk/errors.hpp"
 #include "../sdk/facts.hpp"
+#include "../sdk/file_scope.hpp"
 #include "../sdk/project.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include "../sdk/signals.hpp"
@@ -109,6 +111,7 @@ static void execute_compress(view const& v, result& r) {
     std::string mode_override;
     bool want_project = false;
     bool explain = false;
+    bool dedup = true;
     std::vector<std::filesystem::path> files;
 
     for (std::size_t i = 0; i < v.args.size(); ++i) {
@@ -119,6 +122,8 @@ static void execute_compress(view const& v, result& r) {
             want_project = true;
         } else if (arg == "--explain") {
             explain = true;
+        } else if (arg == kNoDedupFlag) {
+            dedup = false;
         } else if (arg == "--for") {
             if (++i >= v.args.size()) throw usage_error{"compress: --for needs a value"};
             mode_override = std::string(v.args[i]);
@@ -165,8 +170,21 @@ static void execute_compress(view const& v, result& r) {
         publish_project(base.project, r);
     }
 
+    // Drop the files an earlier chain segment already emitted and record the
+    // ones this prompt keeps, so `.files X .compress X` does not repeat X.
+    bool const had_files = !files.empty();
+    file_scope scope(v.prior);
+    if (dedup && !explain && had_files) {
+        std::erase_if(files, [&](std::filesystem::path const& file) { return scope.seen(file); });
+        for (auto const& file : files) scope.mark(file);
+        r.published.set(keys::files, scope.fact());
+    }
+
     bool const have_stdin = v.in.available();
-    if (files.empty() && !have_stdin) throw soft_error{"compress: no FILE arguments and no piped input"};
+    if (files.empty() && !have_stdin) {
+        if (had_files) return; // every requested file was already emitted
+        throw soft_error{"compress: no FILE arguments and no piped input"};
+    }
 
     std::string document;
     if (files.empty()) {
@@ -345,6 +363,7 @@ Options:
   --project         Detect the project shape and publish the `project.*` facts
   --force, -f       Compress even regions shorter than `--min-lines`
   --explain         Print what each region would do, without compressing
+  --no-dedup        Compress a file even when an earlier prompt already emitted it
   -h, --help        Show this help message
 )EOF";
 }
@@ -431,8 +450,8 @@ See also: `.compress` (the command the AI composes), `.compress.list`, and
 // `.compress` and its catalog lens `.compress.list` share one file: the lens is
 // the catalog face of the same subsystem.
 bool const registered_compress =
-    prompt::register_prompt("compress", "Compress the given files (or the piped input) for AI consumption.",
-                            &execute_compress, &render_help_compress, &complete_compress);
+    prompt::register_file_prompt("compress", "Compress the given files (or the piped input) for AI consumption.",
+                                 &execute_compress, &render_help_compress, &complete_compress);
 
 bool const registered_compress_list = prompt::register_prompt(
     "compress.list", "List the project shape and every registered compressor with its one-line summary.",

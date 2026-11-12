@@ -2,6 +2,7 @@
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
 #include "../sdk/prompt_registry.hpp"
+#include <algorithm>
 #include <format>
 #include <optional>
 #include <string>
@@ -95,6 +96,11 @@ than inventing missing source or hunk coordinates.
 static void execute_verify(view const& v, result& r) {
     auto head_lines = head_lines_or_throw(v);
     auto pos_args = positional_args(v);
+    // positional_args drops --no-dedup; verify forwards it to git-dirty so the
+    // escape hatch reaches the prompt that actually emits the files.
+    if (std::ranges::any_of(v.args, [](std::string_view arg) { return arg == kNoDedupFlag; })) {
+        pos_args.emplace_back(kNoDedupFlag);
+    }
     auto parsed = parse_verify_args(pos_args);
     auto const& opts = parsed.opts;
 
@@ -123,6 +129,7 @@ static void execute_verify(view const& v, result& r) {
         }
 
         auto sub = run_sub_prompt(v, "git-dirty", args);
+        r.published = std::move(sub.published);
 
         // Remove trailing line endings without copying the entire context.
         while (!sub.out.empty() && (sub.out.back() == '\n' || sub.out.back() == '\r')) {
@@ -177,12 +184,13 @@ Options:
   --exclude GLOB Skip files matching GLOB (repeatable; matched against path and basename)
   --only GLOB    Show only files matching GLOB (repeatable)
   --prompt-only  Emit only the prompt text, without any context
+  --no-dedup     Re-emit a file an earlier prompt already embedded
   -h, --help     Show this help
 )EOF";
 }
 
 bool const registered =
-    prompt::register_prompt("verify", "Verify uncommitted changes in the current Git repository for correctness.",
-                            &execute_verify, &render_help_verify);
+    prompt::register_file_prompt("verify", "Verify uncommitted changes in the current Git repository for correctness.",
+                                 &execute_verify, &render_help_verify);
 
 } // namespace prompt::prompts

@@ -1,6 +1,7 @@
 #include "../core/fs.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <cstddef>
 #include <filesystem>
@@ -123,8 +124,10 @@ static void execute_git_files(view const& v, result& r) {
     if (!v.env.git_root.empty()) git_root = v.env.git_root;
 
     std::string output;
+    file_scope scope(v.prior);
     for (auto const& file : selected) {
         if (!std::filesystem::exists(file) || !std::filesystem::is_regular_file(file)) continue;
+        if (opts.dedup && scope.seen(file)) continue;
 
         auto rel = fs::relative_path(file, git_root);
         auto lang = infer_lang(file.filename().string());
@@ -133,6 +136,7 @@ static void execute_git_files(view const& v, result& r) {
         // [ -n "$content" ] where content = $(cat) with trailing newlines stripped.
         if (strip_trailing_newlines(raw).empty()) continue;
 
+        scope.mark(file);
         output += std::format("File {}", rel.string());
         if (opts.head_lines) output += " (first " + std::to_string(*opts.head_lines) + " lines)";
         output += "\n\n";
@@ -145,6 +149,7 @@ static void execute_git_files(view const& v, result& r) {
         r.err = std::move(errors);
     }
     r.out = std::move(output);
+    r.published.set(keys::files, scope.fact());
 }
 
 static void render_help_git_files(std::ostream& os) {
@@ -159,7 +164,7 @@ Options:
 
 // This file is the prompt: it implements it and registers it at static-init time
 // (no central list — see sdk/prompt_registry.hpp).
-bool const registered = prompt::register_prompt(
+bool const registered = prompt::register_file_prompt(
     "git.files",
     "Embeds the given files as Markdown code blocks. File headings are printed relative to the Git "
     "repository root. If no files are provided, `fzf -m` is used to choose from tracked files.",

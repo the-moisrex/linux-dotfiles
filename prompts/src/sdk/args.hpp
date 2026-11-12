@@ -33,6 +33,11 @@ std::optional<std::size_t> head_lines_or_throw(view const& in, bool strict = tru
 // The value-less flags that ask the file prompts to number the embedded lines.
 inline constexpr std::array<std::string_view, 2> kNumberFlags = {"--num", "--numbered"};
 
+// The value-less flag that turns the chain-wide file dedup off for one prompt,
+// so a continuation (`.read X --offset 100`) can re-emit a file an earlier
+// segment already embedded.
+inline constexpr std::string_view kNoDedupFlag = "--no-dedup";
+
 // True when `arg` is one of kNumberFlags. The prompts that walk their own
 // arguments (git-dirty, overengineering, paths, skill) call this instead of
 // open-coding the comparison, so adding another spelling only touches

@@ -21,9 +21,7 @@ constexpr std::string_view kReadGrepSummary =
 enum class search_backend { automatic, rg, grep };
 
 void execute_matching_files(view const& v, result& r, std::string_view target) {
-    auto fail = [&](std::string const& message) {
-        throw usage_error{std::string(v.name) + ": " + message + "\n"};
-    };
+    auto fail = [&](std::string const& message) { throw usage_error{std::string(v.name) + ": " + message + "\n"}; };
     auto backend = search_backend::automatic;
     bool ignore_case = false;
     std::vector<std::string> includes;
@@ -54,7 +52,7 @@ void execute_matching_files(view const& v, result& r, std::string_view target) {
             // Only route options here; the target owns their validation and semantics.
             forwarded.emplace_back(arg);
             forwarded.push_back(value());
-        } else if (is_number_flag(arg)) {
+        } else if (is_number_flag(arg) || arg == kNoDedupFlag) {
             forwarded.emplace_back(arg);
         } else if (arg.size() > 1 && arg.front() == '-') {
             fail("unknown option " + std::string(arg) + "; use -- before a dash-leading pattern");
@@ -67,13 +65,13 @@ void execute_matching_files(view const& v, result& r, std::string_view target) {
     // Probe availability, not search success: invalid regexes and I/O errors
     // must not silently switch engines. Explicit choices never fall back.
     if (backend == search_backend::automatic) {
-        backend = process::run_script("command -v rg >/dev/null 2>&1").exit_code == 0
-                      ? search_backend::rg : search_backend::grep;
+        backend = process::run_script("command -v rg >/dev/null 2>&1").exit_code == 0 ? search_backend::rg
+                                                                                      : search_backend::grep;
     }
     bool const use_rg = backend == search_backend::rg;
-    std::vector<std::string> search = use_rg
-        ? std::vector<std::string>{"rg", "--no-config", "--files-with-matches", "--null", "--color", "never"}
-        : std::vector<std::string>{"grep", "-r", "-I", "-l", "-Z", "-E", "--color=never", "--exclude-dir=.git"};
+    std::vector<std::string> search =
+        use_rg ? std::vector<std::string>{"rg", "--no-config", "--files-with-matches", "--null", "--color", "never"}
+               : std::vector<std::string>{"grep", "-r", "-I", "-l", "-Z", "-E", "--color=never", "--exclude-dir=.git"};
     if (ignore_case) search.emplace_back("-i");
     for (auto const& glob : includes) {
         if (use_rg) {
@@ -90,8 +88,8 @@ void execute_matching_files(view const& v, result& r, std::string_view target) {
     search.push_back(operands.size() == 2 ? operands[1] : ".");
     auto const found = process::command(std::move(search)).capture_stderr().run();
     if (found.timed_out || (found.exit_code != 0 && found.exit_code != 1)) {
-        throw soft_error{std::string(v.name) + ": " + engine + " failed (exit " +
-                         std::to_string(found.exit_code) + ")\n" + found.stderr_data + "\n"};
+        throw soft_error{std::string(v.name) + ": " + engine + " failed (exit " + std::to_string(found.exit_code) +
+                         ")\n" + found.stderr_data + "\n"};
     }
     if (found.exit_code == 1 || found.stdout_data.empty()) {
         throw soft_error{std::string(v.name) + ": no matches\n"};
@@ -123,8 +121,7 @@ void execute_matching_files(view const& v, result& r, std::string_view target) {
     r.err += found.stderr_data;
 }
 
-void render_matching_help(std::ostream& os, std::string_view name,
-                          std::string_view summary, bool read) {
+void render_matching_help(std::ostream& os, std::string_view name, std::string_view summary, bool read) {
     os << summary << "\n\n"
        << file_usage_help(name, "[search-options] [--] PATTERN [PATH]")
        << "\nSearch file contents under PATH (default: the current directory).\n"
@@ -150,25 +147,19 @@ void render_matching_help(std::ostream& os, std::string_view name,
 
 } // namespace
 
-static void execute_files_grep(view const& v, result& r) {
-    execute_matching_files(v, r, "files");
-}
+static void execute_files_grep(view const& v, result& r) { execute_matching_files(v, r, "files"); }
 
-static void execute_read_grep(view const& v, result& r) {
-    execute_matching_files(v, r, "read");
-}
+static void execute_read_grep(view const& v, result& r) { execute_matching_files(v, r, "read"); }
 
 static void render_help_files_grep(std::ostream& os) {
     render_matching_help(os, "files.grep", kFilesGrepSummary, false);
 }
 
-static void render_help_read_grep(std::ostream& os) {
-    render_matching_help(os, "read.grep", kReadGrepSummary, true);
-}
+static void render_help_read_grep(std::ostream& os) { render_matching_help(os, "read.grep", kReadGrepSummary, true); }
 
-bool const registered_files_grep = register_prompt(
-    "files.grep", kFilesGrepSummary, &execute_files_grep, &render_help_files_grep);
-bool const registered_read_grep = register_prompt(
-    "read.grep", kReadGrepSummary, &execute_read_grep, &render_help_read_grep);
+bool const registered_files_grep =
+    register_file_prompt("files.grep", kFilesGrepSummary, &execute_files_grep, &render_help_files_grep);
+bool const registered_read_grep =
+    register_file_prompt("read.grep", kReadGrepSummary, &execute_read_grep, &render_help_read_grep);
 
 } // namespace prompt::prompts

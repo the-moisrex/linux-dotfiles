@@ -139,7 +139,8 @@ void test_help_helpers() {
 
     check_eq(file_options_help("the embedded context"),
              "  --head N   Keep only the first N lines of the embedded context\n"
-             "  --num      Prefix each embedded line with its line number (alias: --numbered)\n",
+             "  --num      Prefix each embedded line with its line number (alias: --numbered)\n"
+             "  --no-dedup Embed a file even when an earlier prompt already emitted it\n",
              "the shared Options block");
     check(file_options_help("x", true).contains("  -h, --help Show this help message\n"),
           "show_help appends the -h, --help line");

@@ -98,7 +98,10 @@ mutates chain state, which is what makes forked parallel segments safe.
   chain sequential. A forked segment sees the **declarations** collected before
   the batch (that is what they are for) but never a sibling's `r.published`
   artifacts: those are folded back by the parent once the batch completes, and
-  only later runs read them.
+  only later runs read them. A batch containing a file source (`emits_files`) is
+  therefore run **sequentially**, in argv order, with each finished segment's
+  artifacts merged into the next one's prior facts, which is what lets a later
+  file prompt skip what an earlier one emitted.
 
 ### Facts (`sdk/facts.hpp`)
 
@@ -123,11 +126,18 @@ order resolve the same instrument. `.delegate` and `.expect` publish
 `keys::expect` (a newline-separated plan of `[NAME=]SELECTOR` entries) so
 `.extract`, `.exec` and `.each` need no selector of their own; `.save` declares
 `keys::save_wants_name` (a presence-only marker, with no target of its own) so
-`.delegate` can ask the AI to name the file. `.files` needs no fact for a
-sibling file prompt — its output
-already carries the embedded files into the chain, and re-embedding them would
-duplicate the content. Facts are deliberately opt-in: add a key when two prompts
-genuinely cannot work it out from their own arguments, not as a general channel.
+`.delegate` can ask the AI to name the file. File prompts share `keys::files`
+(`files.emitted`), the newline-separated canonical paths whose content the chain
+has already embedded: a prompt builds a `file_scope` from `v.prior`
+(`sdk/file_scope.hpp`), skips `seen()` files, `mark()`s what it embeds and
+publishes the ordered union as its artifact, so
+`prompt .read.grep X .files.grep X .files X .read X` embeds each file once. A
+prompt opts in by registering with `register_file_prompt` (which sets
+`prompt_descriptor::emits_files`, serializing a batch that contains one) and
+`--no-dedup` (`sdk/args.hpp`'s `kNoDedupFlag`, carried in `file_options.dedup`)
+re-emits a file for a continuation read like `.read X --offset 100`. Facts are
+deliberately opt-in: add a key when two prompts genuinely cannot work it out
+from their own arguments, not as a general channel.
 
 The fork wire (`sdk/wire.hpp`) carries a `segment_outcome` — stdout, stderr, the
 separate stderr buffer, the published facts, the output flags and the exit
@@ -688,17 +698,26 @@ Use these instead of re-open-coding the same loops:
     - `head_lines_or_throw(v, strict = true)` — the parser plus the
       `throw usage_error{...}` preamble, for prompts that only cap output.
     - `file_options_or_throw(v, strict = true)` — the file prompts' whole CLI:
-      the validated `--head N` cap plus the value-less `--num`/`--numbered` flag,
-      returned as a `file_options {head_lines, numbered}` (built on
-      `is_number_flag(arg)`, whose spellings live in `kNumberFlags`).
+      the validated `--head N` cap plus the value-less `--num`/`--numbered` flag
+      and `--no-dedup`, returned as a
+      `file_options {head_lines, numbered, dedup}` (built on
+      `is_number_flag(arg)`, whose spellings live in `kNumberFlags`, and
+      `kNoDedupFlag`).
     - `positional_args(v)` / `collect_file_args(v)` — the FILE arguments with
-      the `--head <value>` pair and the `--num`/`--numbered` flags removed.
-      `collect_file_args` splits them into `files` (regular files) and `missing`;
-      embed the first list and warn about the second. A sibling `.files` embeds
-      its own list, so a file prompt never re-embeds a sibling's files.
+      the `--head <value>` pair, the `--num`/`--numbered` flags and `--no-dedup`
+      removed. `collect_file_args` splits them into `files` (regular files) and
+      `missing`; embed the first list and warn about the second. A sibling file
+      prompt skips what an earlier one emitted through `keys::files`, not by
+      re-embedding it.
     - `file_usage_help(name, tail, pipe, prefix)` and
       `file_options_help(what, show_help)` — the shared usage lines and the
-      `--head`/`--num` Options block, so every file prompt's help stays identical.
+      `--head`/`--num`/`--no-dedup` Options block, so every file prompt's help
+      stays identical.
+- `file_scope.hpp`: the chain-wide file record behind `keys::files` —
+  `file_key(path)` (the canonical absolute key), and `file_scope` with
+  `seen(path)`, `mark(path)` and `fact()` (the ordered union to publish). A file
+  prompt constructs it from `v.prior`, skips `seen()` files, marks what it emits
+  and publishes `fact()`; `--no-dedup` (`opts.dedup == false`) bypasses the skip.
 - `embed.hpp`: `infer_lang` (`std::string_view`), `trim_context`,
   `trim_context_nl`, `head_output`, `read_file`, `number_lines(text, numbered)`
   (the `N | line` prefixing `--num` enables), `embed_file`,

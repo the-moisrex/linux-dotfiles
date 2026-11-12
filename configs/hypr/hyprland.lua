@@ -227,6 +227,7 @@ hl.config({
         kb_options         = "grp:win_space_toggle",
         numlock_by_default = true,
         follow_mouse       = 1,
+        mouse_refocus = false,
         sensitivity        = 0,
 
         touchpad = {
@@ -245,9 +246,14 @@ hl.config({
         },
         layout            = "scrolling",
         resize_on_border  = false,
-        allow_tearing     = false,
+        allow_tearing     = true,
         no_focus_fallback = true,
     },
+
+    xwayland = {
+       force_zero_scaling = true,
+    },
+
 
     decoration = {
         rounding         = 0,
@@ -378,6 +384,28 @@ hl.window_rule({
     float = true,
     pin   = true,
 })
+
+-- Fix Wine / Proton / Steam Games
+hl.window_rule({
+    name      = "wine-games-fullscreen",
+    match     = {
+        class = "^(wine|.*\\.exe|steam_app_.*|gamescope)$",
+    },
+    fullscreen = 0,         -- 0 = full fullscreen (not maximized)
+    float      = true,
+    immediate  = true,      -- Enables tearing support for reduced latency
+    no_blur    = true,
+})
+
+-- Only suppress maximize on normal desktop apps if desired, or exclude games:
+hl.window_rule({
+    name           = "suppress-maximize-events",
+    match          = {
+        class = "^(?!(wine|.*\\.exe|steam_app_.*|gamescope)).*$",
+    },
+    suppress_event = "maximize",
+})
+
 
 hl.window_rule({
     name  = "noctalia-float",

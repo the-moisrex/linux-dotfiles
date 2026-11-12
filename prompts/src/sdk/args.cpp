@@ -58,7 +58,8 @@ file_options file_options_or_throw(view const& in, bool strict) {
     for (std::string_view arg : in.args) {
         if (is_number_flag(arg)) {
             opts.numbered = true;
-            break;
+        } else if (arg == kNoDedupFlag) {
+            opts.dedup = false;
         }
     }
     return opts;
@@ -78,6 +79,7 @@ std::string file_usage_help(std::string_view name, std::string_view tail, std::s
 std::string file_options_help(std::string_view what, bool show_help) {
     std::string help = std::format("  --head N   Keep only the first N lines of {}\n", what);
     help += "  --num      Prefix each embedded line with its line number (alias: --numbered)\n";
+    help += "  --no-dedup Embed a file even when an earlier prompt already emitted it\n";
     if (show_help) {
         help += "  -h, --help Show this help message\n";
     }
@@ -92,7 +94,7 @@ std::vector<std::string> positional_args(std::span<std::string_view const> args)
             ++i;
             continue;
         }
-        if (is_number_flag(args[i])) continue;
+        if (is_number_flag(args[i]) || args[i] == kNoDedupFlag) continue;
         out.emplace_back(args[i]);
     }
     return out;
@@ -107,7 +109,7 @@ file_args collect_file_args(std::span<std::string_view const> args) {
             ++i;
             continue;
         }
-        if (is_number_flag(args[i])) continue;
+        if (is_number_flag(args[i]) || args[i] == kNoDedupFlag) continue;
         std::filesystem::path file(args[i]);
         if (std::filesystem::is_regular_file(file)) {
             result.files.push_back(std::move(file));

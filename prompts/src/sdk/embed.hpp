@@ -14,6 +14,9 @@ namespace prompt {
 struct file_options {
     std::optional<std::size_t> head_lines;
     bool numbered = false;
+    // False when `--no-dedup` asks this prompt to embed a file even though an
+    // earlier segment already emitted it (a continuation read, for example).
+    bool dedup = true;
 };
 
 std::string_view infer_lang(std::filesystem::path const& file);

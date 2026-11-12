@@ -58,6 +58,11 @@ struct prompt_descriptor {
     // pending stdin pipe: the dispatcher leaves it for a later sink instead of
     // folding it into the context this sink is about to replace.
     bool keeps_stdin = false;
+    // True for a prompt that embeds file content. The dispatcher runs a batch
+    // containing one sequentially, so a later file prompt sees the earlier
+    // `keys::files` artifact and skips what was already emitted (see
+    // sdk/file_scope.hpp).
+    bool emits_files = false;
     // Optional validation/early-setup hook. The dispatcher runs it after chain
     // and sink parsing but before any prompt executes, so a sink such as
     // `.save` can create and check its destination directory without doing the
@@ -110,7 +115,19 @@ bool register_prompt(std::string_view name, std::string_view help_summary, exec_
                      void (*render_help_fn)(std::ostream&), completion_fn complete_fn = nullptr,
                      chain_role role = chain_role::normal, bool stream_output = true, preflight_fn preflight = nullptr,
                      declare_fn declare = nullptr, bool takes_body = false, bool record = true,
-                     schema::tool const* input = nullptr, bool keeps_stdin = false) noexcept;
+                     schema::tool const* input = nullptr, bool keeps_stdin = false, bool emits_files = false) noexcept;
+
+// Register an ordinary prompt that embeds file content, so the dispatcher runs
+// a batch containing it sequentially and later file prompts can skip what it
+// already emitted (`keys::files`).
+inline bool register_file_prompt(std::string_view name, std::string_view help_summary, exec_fn execute_fn,
+                                 void (*render_help_fn)(std::ostream&), completion_fn complete_fn = nullptr,
+                                 preflight_fn preflight = nullptr, declare_fn declare = nullptr,
+                                 bool takes_body = false, bool record = true,
+                                 schema::tool const* input = nullptr) noexcept {
+    return register_prompt(name, help_summary, execute_fn, render_help_fn, complete_fn, chain_role::normal, true,
+                           preflight, declare, takes_body, record, input, false, true);
+}
 
 // Register a sink: the same registry entry with role=sink. Sink flags
 // (--on-error/--with-context/--show-context/--head) are handled by the

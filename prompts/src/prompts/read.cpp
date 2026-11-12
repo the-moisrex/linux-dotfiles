@@ -1,6 +1,7 @@
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
 #include "../sdk/errors.hpp"
+#include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 
 #include <algorithm>
@@ -65,7 +66,7 @@ namespace {
 
         if (arg == "--head" || arg == "--offset") {
             ++i;
-        } else if (is_number_flag(arg)) {
+        } else if (is_number_flag(arg) || arg == kNoDedupFlag) {
             continue;
         } else if (arg.size() > 1 && arg.front() == '-' && arg != "-") [[unlikely]] {
             throw usage_error(std::format("read: unknown option: {}\n", arg));
@@ -160,6 +161,8 @@ static void execute_read(view const& v, result& r) {
         throw usage_error("read: no FILE or DIRECTORY arguments\n");
     }
 
+    file_scope scope(v.prior);
+
     for (auto const& path_str : paths) {
         auto const resolved = resolve_input_file(v.env, path_str);
         if (!resolved) {
@@ -172,8 +175,7 @@ static void execute_read(view const& v, result& r) {
         auto const status = std::filesystem::status(path, ec);
 
         if (ec) {
-            error += std::format("read: {}: cannot stat \"{}\": {}\n",
-                                 path_str, path.string(), ec.message());
+            error += std::format("read: {}: cannot stat \"{}\": {}\n", path_str, path.string(), ec.message());
             continue;
         }
 
@@ -221,6 +223,8 @@ static void execute_read(view const& v, result& r) {
                 append_truncation(output, end + 1);
             }
         } else if (std::filesystem::is_regular_file(status)) {
+            if (opts.dedup && scope.seen(path)) continue;
+
             if (is_binary(path)) [[unlikely]] {
                 error += std::format("read: {}: binary content, skipped\n", path_str);
                 continue;
@@ -272,14 +276,16 @@ static void execute_read(view const& v, result& r) {
                     append_truncation(output, actual_end + 1);
                 }
             }
+
+            scope.mark(path);
         } else [[unlikely]] {
-            error += std::format("read: {}: unsupported file type: \"{}\"\n",
-                                 path_str, path.string());
+            error += std::format("read: {}: unsupported file type: \"{}\"\n", path_str, path.string());
         }
     }
 
     r.out = std::move(output);
     r.err = std::move(error);
+    r.published.set(keys::files, scope.fact());
 }
 
 static void render_help_read(std::ostream& os) {
@@ -306,8 +312,8 @@ schema::tool const k_read_tool = schema::make_tool(
         schema::argument("FILE", "File or directory to read", true, true),
     });
 
-bool const registered = prompt::register_prompt(
+bool const registered = prompt::register_file_prompt(
     "read", "Read the contents of a file or directory, with each text line prefixed by its 1-based line number.",
-    &execute_read, &render_help_read, nullptr, chain_role::normal, true, nullptr, nullptr, false, true, &k_read_tool);
+    &execute_read, &render_help_read, nullptr, nullptr, nullptr, false, true, &k_read_tool);
 
 } // namespace prompt::prompts

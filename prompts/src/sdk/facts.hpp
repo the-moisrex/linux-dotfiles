@@ -62,6 +62,12 @@ inline constexpr std::string_view mode = "prompt.mode";
 // test bodies while sampling the rest.
 inline constexpr std::string_view focus = "prompt.focus";
 
+// The files whose content this chain has already emitted, as newline-separated
+// canonical absolute paths. A file prompt reads it through `sdk/file_scope.hpp`,
+// skips what is already there and publishes the union, so a chain like
+// `.read.grep X .files.grep X .files X .read X` embeds each file once.
+inline constexpr std::string_view files = "files.emitted";
+
 // The detected project shape, published by `.project` and re-derived on demand
 // by `.compress` through `prompt::project::detect`. `build_dir` is a path, the
 // rest are `prompt::project` enum names.

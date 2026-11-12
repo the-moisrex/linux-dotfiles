@@ -1,5 +1,6 @@
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <algorithm>
 #include <array>
@@ -40,6 +41,7 @@ std::string target_inode_key(std::filesystem::path const& path) {
 
 static void execute_agents(view const& v, result& r) {
     auto head_lines = head_lines_or_throw(v);
+    bool const dedup = std::ranges::none_of(v.args, [](std::string_view arg) { return arg == kNoDedupFlag; });
 
     if (v.env.git_root.empty()) {
         throw soft_error{"Error: not inside a git repository.\n"};
@@ -52,14 +54,17 @@ static void execute_agents(view const& v, result& r) {
 
     std::string output;
     std::set<std::string> seen;
+    file_scope scope(v.prior);
 
     // maybe_embed: -f (regular after following symlinks), dedup by inode.
     auto maybe_embed = [&](std::filesystem::path const& path) -> bool {
         std::error_code ec;
         if (!std::filesystem::is_regular_file(path, ec) || ec) return false;
+        if (dedup && scope.seen(path)) return false;
         auto key = target_inode_key(path);
         if (key.empty()) return false;
         if (!seen.insert(key).second) return false;
+        scope.mark(path);
         output += embed_agent_file(path, head_lines);
         return true;
     };
@@ -90,6 +95,7 @@ static void execute_agents(view const& v, result& r) {
     }
 
     r.out = std::move(output);
+    r.published.set(keys::files, scope.fact());
 }
 
 static void render_help_agents(std::ostream& os) {
@@ -105,13 +111,14 @@ Searches the git root for any of these files:
 
 Options:
   --head N   Keep only the first N lines of each embedded file
+  --no-dedup Embed a file even when an earlier prompt already emitted it
   -h, --help Show this help
 )EOF";
 }
 
 // This file is the prompt: it implements it and registers it at static-init time
 // (no central list — see sdk/prompt_registry.hpp).
-bool const registered = prompt::register_prompt(
+bool const registered = prompt::register_file_prompt(
     "agents",
     "Find and embed agent instruction files (AGENTS.md, CLAUDE.md, etc.) from the current Git "
     "repository root. This gives the AI project conventions, coding standards, and architectural "

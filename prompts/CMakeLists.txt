@@ -50,6 +50,7 @@ set(PROMPT_ASSETS
     prompt_registry_hpp|src/sdk/prompt_registry.hpp
     stage_hpp|src/sdk/stage.hpp
     facts_hpp|src/sdk/facts.hpp
+    file_scope_hpp|src/sdk/file_scope.hpp
     chain_state_hpp|src/sdk/chain_state.hpp
     errors_hpp|src/sdk/errors.hpp
     embed_hpp|src/sdk/embed.hpp
@@ -103,6 +104,7 @@ add_library(prompt_lib OBJECT
     src/sdk/line_completion.cpp
     src/sdk/function.cpp
     src/sdk/embed.cpp
+    src/sdk/file_scope.cpp
     src/sdk/args.cpp
     src/sdk/sink.cpp
     src/sdk/agent.cpp

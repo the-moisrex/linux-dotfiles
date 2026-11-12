@@ -23,6 +23,8 @@ input {
         tap
         natural-scroll
     }
+
+    focus-follows-mouse
 }
 
 layout {
@@ -91,6 +93,34 @@ window-rule {
     open-floating true
 }
 
+// Dialogs, file pickers, and auth prompts should float
+window-rule {
+    match is-floating=true
+    geometry-corner-radius 12
+    clip-to-geometry true
+}
+
+window-rule {
+    match app-id=r#"^xdg-desktop-portal-"#
+    match app-id=r#"^org\.kde\.polkit-kde-authentication-agent-1$"#
+    match app-id=r#"^pavucontrol$"#
+    match app-id=r#"^nm-connection-editor$"#
+    match title=r#"^Open File|^Save File|^Open Folder|^Select a File"#
+    open-floating true
+}
+
+// Inhibit idle for fullscreen media/games
+// window-rule {
+//     match is-active=true is-fullscreen=true
+//     open-maximized false
+//     // Automatically prevent screen from turning off while playing/watching fullscreen
+// }
+
+// Rounded corners for all tiling windows (matching Catppuccin / modern aesthetic)
+window-rule {
+    geometry-corner-radius 8
+    clip-to-geometry true
+}
 
 binds {
     Mod+Shift+Slash { show-hotkey-overlay; }
@@ -251,6 +281,14 @@ binds {
     XF86AudioNext        allow-when-locked=true { spawn "noctalia" "msg" "media" "next"; }
     XF86MonBrightnessUp   allow-when-locked=true { spawn "noctalia" "msg" "brightness-up"; }
     XF86MonBrightnessDown allow-when-locked=true { spawn "noctalia" "msg" "brightness-down"; }
+
+
+    Mod+Semicolon { switch-preset-column-width; }
+
+    // Mouse window dragging & resizing (using modifier + mouse buttons):
+    Mod+MouseLeft { move-window-down-or-to-workspace-down; } // or custom drag
+    Mod+MouseRight { switch-preset-column-width; }
+
 }
 
 include "noctalia.kdl"

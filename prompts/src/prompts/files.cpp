@@ -1,6 +1,7 @@
 #include "../core/fs.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <algorithm>
 #include <filesystem>
@@ -91,9 +92,11 @@ static void execute_files(view const& v, result& r) {
 
     std::string output;
     std::vector<std::string> embedded_paths;
+    file_scope scope(v.prior);
 
     for (auto const& file : selected_files) {
         if (!fs_std::exists(file) || !fs_std::is_regular_file(file)) continue;
+        if (opts.dedup && scope.seen(file)) continue;
 
         auto rel = fs::relative_path(file, v.env.git_root.empty() ? std::nullopt : std::optional(v.env.git_root));
         auto lang = infer_lang(file);
@@ -101,6 +104,7 @@ static void execute_files(view const& v, result& r) {
 
         if (!content.empty()) {
             embedded_paths.push_back(file.string());
+            scope.mark(file);
             if (opts.head_lines) {
                 output += std::format("File {} (first {} lines)\n\n", rel.string(), std::to_string(*opts.head_lines));
             } else {
@@ -119,6 +123,7 @@ static void execute_files(view const& v, result& r) {
     if (!embedded_paths.empty()) {
         r.published.set(keys::save_stem, fs_std::path(embedded_paths.front()).stem().string());
     }
+    r.published.set(keys::files, scope.fact());
 }
 
 static void render_help_files(std::ostream& os) {
@@ -147,12 +152,11 @@ schema::tool const k_files_tool =
                           schema::argument("FILE", "File or directory to embed", false, true),
                       });
 
-bool const registered = prompt::register_prompt(
+bool const registered = prompt::register_file_prompt(
     "files",
     "Appends the given fuzzily found files or directory contents as Markdown code blocks. "
     "If you're inside a Git repository, file headings are printed relative to the repository root. "
     "If no files are provided, `fzf -m` is used to choose them interactively.",
-    &execute_files, &render_help_files, nullptr, chain_role::normal, true, nullptr, nullptr, false, true,
-    &k_files_tool);
+    &execute_files, &render_help_files, nullptr, nullptr, nullptr, false, true, &k_files_tool);
 
 } // namespace prompt::prompts

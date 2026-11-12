@@ -2,6 +2,7 @@
 #include "../core/process.hpp"
 #include "../sdk/args.hpp"
 #include "../sdk/embed.hpp"
+#include "../sdk/file_scope.hpp"
 #include "../sdk/prompt_registry.hpp"
 #include <span>
 #include <string>
@@ -84,6 +85,7 @@ Searched for: GitHub Actions, GitLab CI, Jenkins, Docker, CircleCI, Travis CI.
     }
 
     std::vector<std::string> seen;
+    file_scope scope(v.prior);
     for (auto const& file : ci_files) {
         bool dup = false;
         for (auto const& s : seen) {
@@ -97,8 +99,10 @@ Searched for: GitHub Actions, GitLab CI, Jenkins, Docker, CircleCI, Travis CI.
 
         std::error_code ec;
         if (std::filesystem::is_regular_file(file, ec)) {
+            if (opts.dedup && scope.seen(file)) continue;
             std::filesystem::path p(file);
             auto label = fs::relative_path(p, v.env.git_root.empty() ? std::nullopt : std::optional(v.env.git_root));
+            scope.mark(p);
             output += std::format("File: {}\n\n```{}\n", label.string(), infer_lang(p));
             output += number_lines(trim_context_nl(read_file(p), opts.head_lines), opts.numbered);
             output += "\n```\n\n";
@@ -106,6 +110,7 @@ Searched for: GitHub Actions, GitLab CI, Jenkins, Docker, CircleCI, Travis CI.
     }
 
     r.out = std::move(output);
+    r.published.set(keys::files, scope.fact());
 }
 
 static void render_help_ci(std::ostream& os) {
@@ -121,9 +126,9 @@ Options:
 // This file is the prompt: it implements it and registers it at static-init time
 // (no central list — see sdk/prompt_registry.hpp).
 bool const registered =
-    prompt::register_prompt("ci",
-                            "CI/CD pipeline review prompt. Automatically finds and embeds all CI/CD configuration "
-                            "files from the repository (GitHub Actions, GitLab CI, Jenkins, Docker, etc.).",
-                            &execute_ci, &render_help_ci);
+    prompt::register_file_prompt("ci",
+                                 "CI/CD pipeline review prompt. Automatically finds and embeds all CI/CD configuration "
+                                 "files from the repository (GitHub Actions, GitLab CI, Jenkins, Docker, etc.).",
+                                 &execute_ci, &render_help_ci);
 
 } // namespace prompt::prompts

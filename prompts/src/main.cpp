@@ -225,6 +225,13 @@ struct segment {
     std::span<std::string_view const> body;
 };
 
+// A batch containing a file source must run in argv order: each file prompt
+// publishes the files it emitted (`keys::files`) and a later one skips them.
+// Non-file-source batches keep the parallel path.
+bool any_emits_files(std::span<segment const> segs) {
+    return std::ranges::any_of(segs, [](segment const& seg) { return seg.desc->emits_files; });
+}
+
 void write_segment(int fd, prompt::segment_outcome const& outcome) {
     std::string const blob = prompt::encode_outcome(outcome);
     std::size_t offset = 0;
@@ -698,8 +705,8 @@ Notes:
 
         // Piped stdin is shared with a spend-once rule, so keep that case
         // sequential. Without piped stdin the segments are independent and run
-        // in parallel.
-        bool const parallel = count > 1 && !stdin.available();
+        // in parallel — unless one of them emits files, which needs argv order.
+        bool const parallel = count > 1 && !stdin.available() && !any_emits_files(segments);
         if (parallel) {
             auto declarations = prior_for_batch();
             outcomes = run_parallel(
@@ -790,12 +797,18 @@ Notes:
 
         std::size_t const size = run.end - run.begin;
         std::vector<prompt::segment_outcome> batch(size);
-        bool const parallel = size > 1 && !stdin.available();
+        auto const run_segments = std::span<segment const>(segments).subspan(run.begin, size);
+        bool const parallel = size > 1 && !stdin.available() && !any_emits_files(run_segments);
         if (parallel) {
-            auto const run_segments = std::span<segment const>(segments).subspan(run.begin, size);
             batch = run_parallel(run_segments,
                                  [&](segment const& seg) { return batch_view(seg, batch_context, declarations, {}); });
         } else {
+            // Sequential segments see the facts the finished ones published (last
+            // writer wins), so a file prompt can skip what an earlier one emitted.
+            // Seed with the facts earlier batches left in `state.known`, so the
+            // first segment of this batch still sees them (the parallel path
+            // passes `declarations`, which is the same base).
+            prompt::facts artifacts = state.known;
             for (std::size_t k = 0; k < size; ++k) {
                 std::size_t const i = run.begin + k;
                 auto const& inv = chain.invocations[i];
@@ -803,8 +816,10 @@ Notes:
                     batch[k] = render_help_result(*segments[i].desc);
                     continue;
                 }
-                auto in = batch_view(segments[i], batch_context, declarations, {});
+                prompt::facts effective = merge_prior(artifacts);
+                auto in = batch_view(segments[i], batch_context, effective, {});
                 batch[k] = run_prompt(in, *segments[i].desc);
+                if (!batch[k].failed) artifacts.merge(batch[k].published, true);
                 if (batch[k].stdin_consumed) {
                     stdin_pending = false;
                     stdin.spend();
