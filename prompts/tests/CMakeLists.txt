@@ -3,6 +3,19 @@ target_link_libraries(test_ai PRIVATE prompt_lib)
 target_include_directories(test_ai PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME ai COMMAND test_ai)
 
+# The offline `ai.debate` relay loop: framing, rounds, agreement and failures.
+add_executable(test_ai_debate test_ai_debate.cpp)
+target_link_libraries(test_ai_debate PRIVATE prompt_lib)
+target_include_directories(test_ai_debate PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME ai_debate COMMAND test_ai_debate)
+
+# DeepSeek's proof-of-work: the custom hash's known vectors, the nonce search
+# and the x-ds-pow-response payload (offline, no site is contacted).
+add_executable(test_ai_pow test_ai_pow.cpp)
+target_link_libraries(test_ai_pow PRIVATE prompt_lib)
+target_include_directories(test_ai_pow PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME ai_pow COMMAND test_ai_pow)
+
 add_executable(test_chaining test_chaining.cpp)
 target_link_libraries(test_chaining PRIVATE prompt_lib)
 target_include_directories(test_chaining PRIVATE ${CMAKE_SOURCE_DIR}/src)

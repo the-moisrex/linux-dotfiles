@@ -20,6 +20,9 @@ fail() {
 # out of the test.
 cp "$prompt" "$tmp/prompt"
 prompt=$tmp/prompt
+# Keep the external-tool path so the stubs below are used instead of the
+# in-process providers.
+export PROMPT_AI_TOOL=1
 
 # The stub answers with a "styled" line on stdout and the bare answer through
 # --context-file, like bin/ai --tty does: colour only when --tty was passed.
@@ -116,6 +119,7 @@ grep -q -- '--context-file=' "$tmp/dry.args" && fail "--print-prompt was given -
 # `.ai.lms`/`.ai.openai`/`.ai.openrouter` no longer launch a child tool, so the
 # stub files above must stay untouched. Their transport is covered by
 # `test_ai_native.sh` (a local HTTP stub) and `test_ai.cpp`.
+unset PROMPT_AI_TOOL
 for provider in ai.lms ai.openai; do
     rm -f "$tmp/$provider.args"
     AI_SINK_ARGS="$tmp/$provider.args" bash -c 'cd "$1" && ./prompt .note hi ".$2" --print-prompt' _ "$tmp" "$provider" >/dev/null 2>&1 || true

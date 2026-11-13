@@ -126,17 +126,20 @@ class lms_provider : public openai_compat {
 
     std::vector<model_record> chat_models_with_key(std::string const& base, long timeout,
                                                    std::string const& key) override {
-        std::string const root = base.ends_with("/v1") ? base.substr(0, base.size() - 3) : base;
+        // An empty base means "discover the endpoint", exactly like the Python
+        // provider's `base or self.base_url()`.
+        std::string const resolved = base.empty() ? base_url({}) : base;
+        std::string const root = resolved.ends_with("/v1") ? resolved.substr(0, resolved.size() - 3) : resolved;
         http_request request;
         request.url = root + "/api/v0/models";
         request.timeout_seconds = timeout;
-        for (auto const& header : headers(key, base)) request.headers.push_back(header);
+        for (auto const& header : headers(key, resolved)) request.headers.push_back(header);
         json payload;
         try {
             payload = request_json(request);
         } catch (std::exception const& error) {
             note("the v0 model list failed (" + std::string(error.what()) + "); using the OpenAI list", true);
-            return openai_compat::chat_models_with_key(base, timeout, key);
+            return openai_compat::chat_models_with_key(resolved, timeout, key);
         }
         std::vector<model_record> out;
         if (payload.is_object() && payload.contains("data") && payload["data"].is_array()) {

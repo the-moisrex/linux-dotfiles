@@ -313,10 +313,11 @@ std::vector<model_record> openai_compat::chat_models(std::string const& base, lo
 std::vector<model_record> openai_compat::chat_models_with_key(std::string const& base, long timeout,
                                                               std::string const& key) {
     std::vector<model_record> out;
+    std::string const resolved = base.empty() ? base_url({}) : base;
     http_request request;
-    request.url = base + "/models";
+    request.url = resolved + "/models";
     request.timeout_seconds = timeout;
-    for (auto const& header : headers(key, base)) request.headers.push_back(header);
+    for (auto const& header : headers(key, resolved)) request.headers.push_back(header);
     json payload;
     payload = request_json(request);
     if (!payload.is_object() || !payload.contains("data") || !payload["data"].is_array()) return out;

@@ -6,3 +6,10 @@ prompts/.cache/
 bin/prompt
 bin/md.extract
 bin/ai.cli
+bin/ai.chatgpt
+bin/ai.claude
+bin/ai.debate
+bin/ai.dseek
+bin/ai.gemini
+bin/ai.kimi
+bin/ai.grok

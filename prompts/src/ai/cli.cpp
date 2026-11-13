@@ -62,7 +62,7 @@ std::string base_name(std::string const& path) {
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
-bool copy_answer(std::string const& text) {
+bool copy_answer_text(std::string const& text) {
     auto const exe = prompt::fs::bin_tool("clipboard", prompt::fs::self_path().value_or(std::filesystem::path{}),
                                           prompt::fs::find_git_root());
     if (exe.empty()) {
@@ -217,6 +217,8 @@ int print_models(provider& instance, cli_options const& options, renderer::write
 
 } // namespace
 
+bool copy_answer(std::string const& text) { return copy_answer_text(text); }
+
 std::string read_prompt(std::vector<std::string> const& parts) {
     std::string text;
     for (auto const& part : parts) {
@@ -360,7 +362,7 @@ turn_result run_turn(conversation& chat, provider const& instance, std::string c
         } catch (std::exception const& failure) {
             stream_event problem = prompt::ai::error(std::string("could not write the prompt file: ") + failure.what());
             if (options.json) {
-                emit_json(out, problem);
+                emit_json(out, problem, options.json_fields);
             } else {
                 cli_options problem_options;
                 problem_options.json = options.json;
@@ -388,7 +390,7 @@ turn_result run_turn(conversation& chat, provider const& instance, std::string c
         if (!context) {
             stream_event problem = prompt::ai::error("could not open --context-file " + options.context_file);
             if (options.json) {
-                emit_json(out, problem);
+                emit_json(out, problem, options.json_fields);
             } else {
                 cli_options problem_options;
                 problem_options.json = options.json;
@@ -426,7 +428,7 @@ turn_result run_turn(conversation& chat, provider const& instance, std::string c
                                           has_upload, auto_attach, options.prompt_limit);
         }
         if (options.json) {
-            emit_json(out, current);
+            emit_json(out, current, options.json_fields);
         } else {
             view.handle(current);
             view.write_debug(current);
@@ -461,7 +463,7 @@ turn_result run_turn(conversation& chat, provider const& instance, std::string c
     }
     if (!failed && !terminal) {
         stream_event problem = prompt::ai::error("stream ended before the model produced a reply");
-        if (options.json) emit_json(out, problem);
+        if (options.json) emit_json(out, problem, options.json_fields);
         else
             view.handle(problem);
         failed = true;
@@ -793,11 +795,6 @@ int run_keys_cli(std::vector<std::string> const& argv) {
         std::cout << line << '\n';
     }
     return 0;
-}
-
-int run_debate_cli(std::vector<std::string> const& /*unused*/) {
-    warn("ai.debate: the native relay is not implemented yet; use bin/ai.debate", "ai");
-    return 2;
 }
 
 } // namespace prompt::ai

@@ -22,6 +22,8 @@ fail() {
 # directory first, so a copy keeps the real providers out of the test.
 cp "$prompt" "$tmp/prompt"
 prompt=$tmp/prompt
+# Keep the external-tool path so the stub providers below are used.
+export PROMPT_AI_TOOL=1
 
 # A stub provider that uses the real ai.state: it mirrors the chat under the
 # terminal scope, so later `.ai.reply` invocations see it, and it records the

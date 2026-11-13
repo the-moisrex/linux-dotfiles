@@ -182,7 +182,8 @@ install(TARGETS prompt md.extract ai.cli RUNTIME DESTINATION bin COMPONENT promp
 # selects the command.  Created at install time so the repo's `bin/ai/` Python
 # package (ai.save) keeps its directory.
 set(PROMPT_AI_COMMANDS
-    ai.lms ai.openai ai.openrouter ai.keys)
+    ai.lms ai.openai ai.openrouter ai.claude ai.kimi ai.perplexity ai.gemini ai.dseek ai.chatgpt ai.grok
+    ai.gap ai.debate ai.keys)
 install(CODE "
     foreach(command IN ITEMS ${PROMPT_AI_COMMANDS})
         execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink ai.cli

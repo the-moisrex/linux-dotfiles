@@ -254,8 +254,16 @@ std::optional<std::string> canonical_provider(std::string_view name) {
 }
 
 bool native_ai_provider(std::string_view name) {
+    // `PROMPT_AI_TOOL=1` keeps the legacy external `bin/ai.<provider>` path
+    // available (the offline sink/reply tests use it to inject stubs).
+    if (char const* forced = std::getenv("PROMPT_AI_TOOL");
+        forced != nullptr && *forced != '\0' && std::string_view(forced) != "0")
+        return false;
     auto const canonical = ai::canonical_provider(name);
-    return canonical && (*canonical == "lms" || *canonical == "openai" || *canonical == "openrouter");
+    return canonical &&
+           (*canonical == "lms" || *canonical == "openai" || *canonical == "openrouter" || *canonical == "claude" ||
+            *canonical == "kimi" || *canonical == "perplexity" || *canonical == "gemini" || *canonical == "dseek" ||
+            *canonical == "chatgpt" || *canonical == "grok" || *canonical == "gap");
 }
 
 // The API providers run in-process: no child process, no context-file side
@@ -321,6 +329,29 @@ void execute_ai_native(view const& v, result& r, std::string_view provider, std:
         }
     }
 
+    ai::session::match match;
+    if (instance->info().needs_session) {
+        ai::session::options session_options;
+        session_options.browser = options.browser;
+        session_options.profile = options.profile;
+        session_options.family = options.family;
+        session_options.open_only = options.open_only;
+        session_options.exact = options.exact;
+        try {
+            auto found = ai::session::load(instance->info().session_target, session_options);
+            if (!found) {
+                throw soft_error{"ai." + std::string(provider) + ": no signed-in session found for " +
+                                 instance->info().session_target + "; open " + instance->info().origin +
+                                 " in a browser once\n"};
+            }
+            match = *found;
+        } catch (soft_error const&) {
+            throw;
+        } catch (std::exception const& failure) {
+            throw soft_error{"ai." + std::string(provider) + ": " + failure.what() + "\n"};
+        }
+    }
+
     std::string requested = options.model;
     if (requested.empty() && has_resume) requested = resume_record.model;
     std::string model;
@@ -346,7 +377,7 @@ void execute_ai_native(view const& v, result& r, std::string_view provider, std:
 
     std::unique_ptr<ai::conversation> chat;
     try {
-        chat = instance->open(ai::session::match(), model, open);
+        chat = instance->open(match, model, open);
     } catch (std::exception const& failure) {
         throw soft_error{"ai." + std::string(provider) + ": " + failure.what() + "\n"};
     }

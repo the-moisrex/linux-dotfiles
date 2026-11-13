@@ -22,6 +22,8 @@ fail() {
 # out of the test.
 cp "$prompt" "$tmp/prompt"
 prompt=$tmp/prompt
+# Keep the external-tool path so the stub providers below are used.
+export PROMPT_AI_TOOL=1
 
 # A stub answers with a "styled" line on stdout and the bare answer through
 # --context-file, like bin/ai --tty does: colour only when --tty was passed.

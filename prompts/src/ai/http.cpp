@@ -154,6 +154,15 @@ header_list build_headers(std::vector<std::pair<std::string, std::string>> const
     return header_list(list);
 }
 
+std::string impersonate_target(std::string const& requested) {
+    // libcurl-impersonate only accepts versioned profile names; the Python
+    // engine's generic "firefox" means "the newest bundled Firefox profile".
+    if (requested == "firefox") return "firefox147";
+    if (requested == "chrome") return "chrome136";
+    if (requested == "safari") return "safari180";
+    return requested;
+}
+
 http_response run(http_request const& request, transfer_state& state) {
     ensure_global_init();
     CURL* easy = curl_easy_init();
@@ -165,8 +174,17 @@ http_response run(http_request const& request, transfer_state& state) {
     } cleanup{easy};
 
 #ifdef PROMPT_HAVE_CURL_IMPERSONATE
-    if (!request.impersonate.empty()) curl_easy_impersonate(easy, request.impersonate.c_str(), 1);
+    bool const impersonating = !request.impersonate.empty();
+    if (impersonating) {
+        CURLcode const impersonate_code =
+            curl_easy_impersonate(easy, impersonate_target(request.impersonate).c_str(), 1);
+        if (impersonate_code != CURLE_OK)
+            warn(std::string("could not impersonate ") + request.impersonate + ": " +
+                     curl_easy_strerror(impersonate_code),
+                 "ai");
+    }
 #else
+    bool const impersonating = false;
     if (!request.impersonate.empty()) {
         static std::once_flag warned;
         std::call_once(warned, [] {
@@ -180,8 +198,11 @@ http_response run(http_request const& request, transfer_state& state) {
     curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(easy, CURLOPT_MAXREDIRS, 10L);
-    curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "");
-    curl_easy_setopt(easy, CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_2TLS));
+    // Enable response decompression with the same Accept-Encoding Firefox
+    // advertises; the impersonation profile sets the header but not always the
+    // decoder, so a gzip/br body would otherwise reach the line splitter raw.
+    curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "gzip, deflate, br, zstd");
+    if (!impersonating) curl_easy_setopt(easy, CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_2TLS));
     curl_easy_setopt(easy, CURLOPT_TIMEOUT, request.timeout_seconds > 0 ? request.timeout_seconds : 600L);
     curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 30L);
     curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, &write_callback);
@@ -297,7 +318,7 @@ std::pair<long, std::string> request_raw(http_request const& request) {
     } cleanup{easy};
 
 #ifdef PROMPT_HAVE_CURL_IMPERSONATE
-    if (!request.impersonate.empty()) curl_easy_impersonate(easy, request.impersonate.c_str(), 1);
+    if (!request.impersonate.empty()) curl_easy_impersonate(easy, impersonate_target(request.impersonate).c_str(), 1);
 #endif
     curl_easy_setopt(easy, CURLOPT_URL, request.url.c_str());
     curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);

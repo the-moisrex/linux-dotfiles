@@ -383,14 +383,16 @@ stem)`), which the dispatcher carries through parallel children to later
   provider-options block — endpoint (`--base-url`/`--api-key`/`--param`) and
   inline attachments instead of a browser session and `--prompt-file` — while
   the sink plumbing is untouched. `--list`/`--models` (and `--list --json`/
-  `--list --all`) pass through to `bin/ai` for the endpoint's model catalogue.
+  `--list --all`) are handled by the in-process engine for the endpoint's model
+  catalogue.
   `.ai.debate` is a thin wrapper
   over `bin/ai.debate` (the providers passed as leading arguments, API ones
   included); the
-  relay loop, framing and context-file writing live in `bin/ai/debate.py`,
-  which reuses `bin/ai/cli.py`'s turn/renderer/context helpers. `-c`/`--new`
-  are forwarded too; the panel state is stored by `bin/ai/state.py` under
-  `$XDG_STATE_HOME/ai/debate-<providers>.json`. Its completion
+  relay loop, framing and context-file writing live in
+  `prompts/src/ai/debate.{hpp,cpp}`, which reuses
+  `prompts/src/ai/cli.{hpp,cpp}`'s turn/renderer/context helpers. `-c`/`--new`
+  are forwarded too; the panel state is stored by `prompts/src/ai/state.cpp`
+  under `$XDG_STATE_HOME/ai/debate-<providers>.json`. Its completion
   callback (`complete_ai_debate`) offers the provider names (aliases included),
   and `PROVIDER=` after `-m`/`--model`.
   `.ai.reply` (`execute_ai_reply`) continues the chat this terminal talked to
@@ -401,11 +403,11 @@ stem)`), which the dispatcher carries through parallel children to later
   instead of this terminal's. Every AI sink publishes `keys::ai_provider` and
   `keys::ai_answer`, so a chained `.ai.reply` drops the answer it would
   otherwise re-send and keeps only the newly appended text. The state layout
-  lives in `bin/ai/state.py`: the plain `ai/<provider>.json` (for `-c`) is
+  lives in `prompts/src/ai/state.cpp`: the plain `ai/<provider>.json` (for `-c`) is
   mirrored per terminal under `ai/terminals/<scope>/<provider>.json` with a
   `last` marker (and a global `ai/last`); `<scope>` is
   `prompt::terminal::scope` (`src/sdk/terminal.cpp`), matched byte-for-byte by
-  `state.terminal_scope()`. `.ai.debate` mirrors each participant and sets
+  `state::terminal_scope()`. `.ai.debate` mirrors each participant and sets
   `last` to `debate`, so `.ai.reply <provider>` is required to continue one.
 
 Tests: `tests/test_sink.cpp` (flag parsing, streaming/tee, timeout), the

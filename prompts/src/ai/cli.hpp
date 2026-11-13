@@ -78,6 +78,8 @@ struct turn_options {
     std::string context_file;
     int width = 0;
     int height = 0;
+    // Extra fields merged into every --json event (the debate tags provider/round).
+    nlohmann::json json_fields = nlohmann::json::object();
 };
 
 struct turn_result {
@@ -90,6 +92,9 @@ turn_result run_turn(conversation& chat, provider const& instance, std::string c
 
 // The text a prompt argument list denotes: joined, or stdin when empty.
 std::string read_prompt(std::vector<std::string> const& parts);
+
+// Copy `text` to the system clipboard (best effort; false when no tool exists).
+bool copy_answer(std::string const& text);
 
 // The `--list` and `--print-session` reports as text, for the in-process sinks
 // (which must write into the chain's stdout buffer, not the process's).
