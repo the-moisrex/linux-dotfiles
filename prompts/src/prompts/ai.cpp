@@ -1,3 +1,6 @@
+#include "../ai/cli.hpp"
+#include "../ai/providers/registry.hpp"
+#include "../ai/state.hpp"
 #include "../core/fs.hpp"
 #include "../core/process.hpp"
 #include "../sdk/completion.hpp"
@@ -250,8 +253,154 @@ std::optional<std::string> canonical_provider(std::string_view name) {
     return std::nullopt;
 }
 
+bool native_ai_provider(std::string_view name) {
+    auto const canonical = ai::canonical_provider(name);
+    return canonical && (*canonical == "lms" || *canonical == "openai" || *canonical == "openrouter");
+}
+
+// The API providers run in-process: no child process, no context-file side
+// channel. The styled/JSON stream still goes to the terminal through
+// write_stdout/write_stderr, and the plain answer replaces r.out afterwards, so
+// the chain and clipboard never see frames.
+void execute_ai_native(view const& v, result& r, std::string_view provider, std::span<std::string_view const> args,
+                       std::string_view context) {
+    auto const canonical = ai::canonical_provider(provider);
+    if (!canonical) throw soft_error{"ai." + std::string(provider) + ": unknown provider\n"};
+    auto* instance = ai::find_provider(*canonical);
+    if (instance == nullptr) throw soft_error{"ai." + std::string(provider) + ": unknown provider\n"};
+
+    std::vector<std::string> argv;
+    argv.reserve(args.size());
+    for (std::string_view const arg : args) argv.emplace_back(arg);
+
+    ai::cli_options options;
+    try {
+        options = ai::parse_cli_options(*instance, argv);
+    } catch (std::exception const& failure) {
+        throw usage_error{"ai." + std::string(provider) + ": " + failure.what() + "\n"};
+    }
+    if (options.interactive) {
+        throw usage_error{"ai." + std::string(provider) +
+                          ": -i/--interactive cannot be used in a prompt chain; run it directly\n"};
+    }
+    if (!options.prompt.empty()) {
+        throw usage_error{"ai." + std::string(provider) +
+                          ": positional prompt text is not supported in a chain; put instructions in "
+                          "`.note \"...\"` before the sink or use --system\n"};
+    }
+    if (options.print_prompt) {
+        r.out = std::string(context);
+        return;
+    }
+    if (options.list) {
+        r.out = ai::list_models_text(*instance, options);
+        return;
+    }
+    if (options.print_session) {
+        r.out = ai::session_report_text(*instance, options);
+        return;
+    }
+
+    std::string const scope = options.terminal_scope.empty() ? ai::state::terminal_scope() : options.terminal_scope;
+    ai::state::conversation_record resume_record;
+    bool has_resume = false;
+    if (options.new_) {
+        ai::state::clear(*canonical, scope);
+    } else if (options.reply) {
+        auto loaded = ai::state::load_terminal(*canonical, scope);
+        if (!loaded) {
+            throw soft_error{"ai." + std::string(provider) +
+                             ": no chat in this terminal to reply to; start one with ai." + *canonical + "\n"};
+        }
+        resume_record = *loaded;
+        has_resume = true;
+    } else if (options.continue_) {
+        if (auto loaded = ai::state::load(*canonical)) {
+            resume_record = *loaded;
+            has_resume = true;
+        }
+    }
+
+    std::string requested = options.model;
+    if (requested.empty() && has_resume) requested = resume_record.model;
+    std::string model;
+    try {
+        model = instance->resolve_model(requested, instance->info().default_base_url);
+    } catch (std::exception const& failure) {
+        throw soft_error{"ai." + std::string(provider) + ": " + failure.what() + "\n"};
+    }
+
+    ai::open_options open;
+    open.system = options.system;
+    open.model = options.model;
+    open.debug = options.debug;
+    open.timeout = options.timeout;
+    open.base_url = options.base_url;
+    open.api_key = options.api_key;
+    open.params = options.params;
+    if (has_resume) {
+        open.conversation_id = resume_record.conversation_id;
+        open.history = resume_record.history;
+        open.resume = resume_record.resume;
+    }
+
+    std::unique_ptr<ai::conversation> chat;
+    try {
+        chat = instance->open(ai::session::match(), model, open);
+    } catch (std::exception const& failure) {
+        throw soft_error{"ai." + std::string(provider) + ": " + failure.what() + "\n"};
+    }
+
+    ai::turn_options turn;
+    turn.json = options.json;
+    turn.raw = options.raw;
+    turn.tty = ::isatty(STDOUT_FILENO) != 0;
+    turn.no_color = options.no_color;
+    turn.debug = options.debug;
+    turn.thinking = options.thinking;
+    turn.prompt_file = options.prompt_file;
+    turn.prompt_limit = options.prompt_limit;
+    turn.files = chat->turns() == 0 ? options.files : std::vector<std::string>{};
+    turn.width = options.width;
+    turn.height = options.height;
+    if (turn.tty) {
+        winsize size{};
+        if (::ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0) {
+            if (turn.width == 0 && size.ws_col != 0) turn.width = size.ws_col;
+            if (turn.height == 0 && size.ws_row != 0) turn.height = size.ws_row;
+        }
+    }
+
+    auto out = [&v, &r](std::string_view chunk) { write_stdout(v, r, chunk); };
+    auto err = [&v, &r](std::string_view chunk) { write_stderr(v, r, chunk); };
+    auto const outcome = ai::run_turn(*chat, *instance, std::string(context), turn, out, err);
+    r.out = outcome.answer;
+
+    if (outcome.status == 0) {
+        try {
+            ai::state::conversation_record record;
+            record.conversation_id = chat->conversation_id();
+            record.model = chat->model();
+            record.history = chat->history();
+            record.resume = chat->resume();
+            ai::state::save(*canonical, record, scope);
+        } catch (std::exception const&) {
+            // A state write can never fail the turn.
+            (void)0;
+        }
+        r.published.set(keys::ai_provider, provider);
+        if (!r.out.empty()) r.published.set(keys::ai_answer, r.out);
+        return;
+    }
+    throw prompt_error{1, "ai." + std::string(provider) + ": the turn failed\n", r.out, r.no_clipboard, v.in.piped()};
+}
+
 void execute_ai_argv(view const& v, result& r, std::string_view provider, std::span<std::string_view const> args,
                      std::string_view context) {
+    if (native_ai_provider(provider)) {
+        execute_ai_native(v, r, provider, args, context);
+        return;
+    }
     std::string const tool_name = "ai." + std::string(provider);
     auto const tool = fs::bin_tool(tool_name, v.env.exe_path, v.env.git_root);
     if (tool.empty() || !std::filesystem::exists(tool)) {

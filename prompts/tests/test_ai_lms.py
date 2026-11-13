@@ -151,8 +151,12 @@ class ApiProviderTest(unittest.TestCase):
         return values
 
     def run_ai(self, *args, provider="lms", env=None, stdin=None):
-        executable = os.path.join(ROOT, "bin", f"ai.{provider}")
-        return subprocess.run([sys.executable, executable, *args],
+        # The installed `ai.lms`/`ai.openai` are native now; this test still
+        # exercises the Python engine (kept for the web providers) directly.
+        code = ("import sys; sys.path.insert(0, {root!r}); "
+                "from ai.cli import main; sys.exit(main({provider!r}))").format(
+                    root=os.path.join(ROOT, "bin"), provider=provider)
+        return subprocess.run([sys.executable, "-c", code, *args],
                               capture_output=True, text=True, input=stdin,
                               env=env or self.env(), timeout=90)
 

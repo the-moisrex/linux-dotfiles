@@ -1,3 +1,8 @@
+add_executable(test_ai test_ai.cpp)
+target_link_libraries(test_ai PRIVATE prompt_lib)
+target_include_directories(test_ai PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME ai COMMAND test_ai)
+
 add_executable(test_chaining test_chaining.cpp)
 target_link_libraries(test_chaining PRIVATE prompt_lib)
 target_include_directories(test_chaining PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -235,6 +240,12 @@ set_tests_properties(ai_head PROPERTIES PASS_REGULAR_EXPRESSION "one" FAIL_REGUL
 # gets the plain --context-file answer.
 add_test(NAME ai_sink_roundtrip
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_sink.sh $<TARGET_FILE:prompt>)
+
+# End-to-end native API providers: `ai.cli` and the in-process `.ai.*` sinks
+# against a local OpenAI-compatible stub (SSE, -c replay, --list, --json).
+add_test(NAME ai_native
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_native.sh
+            $<TARGET_FILE:prompt> $<TARGET_FILE:ai.cli>)
 
 # End-to-end `.ai.debate`: the same side-channel plumbing as `.ai.*`, plus the
 # forwarded provider names, the debate flags and stdin.

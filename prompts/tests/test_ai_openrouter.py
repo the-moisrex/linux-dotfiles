@@ -121,8 +121,12 @@ class OpenRouterTest(unittest.TestCase):
         return values
 
     def run_ai(self, *args, env=None):
-        executable = os.path.join(ROOT, "bin", "ai.openrouter")
-        return subprocess.run([sys.executable, executable, *args],
+        # `bin/ai.openrouter` is the native binary now; test the Python engine
+        # (still used by the web providers) directly.
+        code = ("import sys; sys.path.insert(0, {root!r}); "
+                "from ai.cli import main; sys.exit(main('openrouter'))").format(
+                    root=os.path.join(ROOT, "bin"))
+        return subprocess.run([sys.executable, "-c", code, *args],
                               capture_output=True, text=True,
                               env=env or self.env(), timeout=90)
 

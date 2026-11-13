@@ -112,13 +112,14 @@ grep -q -- '--height=40' "$tmp/tty.args" || fail "terminal sink got no --height"
 AI_SINK_ARGS="$tmp/dry.args" bash -c 'cd "$1" && ./prompt .note hi .ai.dseek --print-prompt' _ "$tmp" >/dev/null 2>&1
 grep -q -- '--context-file=' "$tmp/dry.args" && fail "--print-prompt was given --context-file"
 
-# --- the API providers use the same plumbing ----------------------------
-# `.ai.lms` and `.ai.openai` are ordinary sinks: the executor, --tty/_width
-# and the --context-file side channel are shared with the web providers.
+# --- the API providers run in-process -----------------------------------
+# `.ai.lms`/`.ai.openai`/`.ai.openrouter` no longer launch a child tool, so the
+# stub files above must stay untouched. Their transport is covered by
+# `test_ai_native.sh` (a local HTTP stub) and `test_ai.cpp`.
 for provider in ai.lms ai.openai; do
-    AI_SINK_ARGS="$tmp/$provider.args" bash -c 'cd "$1" && ./prompt .note hi ".$2"' _ "$tmp" "$provider" >/dev/null
-    grep -q -- "--context-file=" "$tmp/$provider.args" || fail ".$provider got no --context-file"
-    grep -q -- "--tty" "$tmp/$provider.args" && fail "piped .$provider was given --tty"
+    rm -f "$tmp/$provider.args"
+    AI_SINK_ARGS="$tmp/$provider.args" bash -c 'cd "$1" && ./prompt .note hi ".$2" --print-prompt' _ "$tmp" "$provider" >/dev/null 2>&1 || true
+    [[ -e "$tmp/$provider.args" ]] && fail ".$provider still launched the external tool"
 done
 
 echo "test_ai_sink: ok"

@@ -5,3 +5,4 @@ prompts/build-asan/
 prompts/.cache/
 bin/prompt
 bin/md.extract
+bin/ai.cli

@@ -41,6 +41,9 @@ file(GLOB_RECURSE EXTRACT_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/sr
 # the planner live in `src/compress/compress.{hpp,cpp}`. Globbing keeps adding a
 # compressor to a single new file, like a prompt or an extractor.
 file(GLOB_RECURSE COMPRESS_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/compress/*.cpp")
+# The native AI engine (`src/ai/`): transport, providers, state and the shared
+# CLI.  Globbing keeps a new provider a single new file, like a prompt.
+file(GLOB_RECURSE AI_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/ai/*.cpp")
 
 # The `new` prompt embeds the SDK headers and an example prompt so an AI can
 # write a consistent new one. They are baked into the binary as raw strings at
@@ -120,6 +123,7 @@ add_library(prompt_lib OBJECT
     src/sdk/tool_call.cpp
     ${EXTRACT_SRCS}
     ${COMPRESS_SRCS}
+    ${AI_SRCS}
     ${PROMPT_SRCS}
 )
 target_sources(prompt_lib PRIVATE ${PROMPT_ASSET_HPP})
@@ -133,6 +137,23 @@ target_link_libraries(prompt_lib PUBLIC
     nlohmann_json::nlohmann_json
 )
 
+# The AI engine's transport.  Prefer libcurl-impersonate (the browser TLS
+# fingerprint the signed-in web sessions need); fall back to the system libcurl
+# with a warning at run time.
+find_path(PROMPT_CURL_INCLUDE_DIR NAMES curl/curl.h)
+find_library(PROMPT_CURL_IMPERSONATE_LIBRARY NAMES curl-impersonate)
+find_library(PROMPT_CURL_LIBRARY NAMES curl)
+if (PROMPT_CURL_IMPERSONATE_LIBRARY AND PROMPT_CURL_INCLUDE_DIR)
+    target_include_directories(prompt_lib PUBLIC ${PROMPT_CURL_INCLUDE_DIR})
+    target_link_libraries(prompt_lib PUBLIC ${PROMPT_CURL_IMPERSONATE_LIBRARY})
+    target_compile_definitions(prompt_lib PUBLIC PROMPT_HAVE_CURL_IMPERSONATE=1)
+elseif (PROMPT_CURL_LIBRARY AND PROMPT_CURL_INCLUDE_DIR)
+    target_include_directories(prompt_lib PUBLIC ${PROMPT_CURL_INCLUDE_DIR})
+    target_link_libraries(prompt_lib PUBLIC ${PROMPT_CURL_LIBRARY})
+else()
+    message(WARNING "libcurl not found: the native ai.* providers will not build")
+endif()
+
 add_executable(prompt src/main.cpp)
 target_link_libraries(prompt PRIVATE prompt_lib)
 target_compile_definitions(prompt PRIVATE PROMPT_VERSION="${PROMPT_VERSION}")
@@ -142,6 +163,12 @@ target_compile_definitions(prompt PRIVATE PROMPT_VERSION="${PROMPT_VERSION}")
 add_executable(md.extract src/md_extract_main.cpp)
 target_link_libraries(md.extract PRIVATE prompt_lib)
 
+# The native `ai.*` dispatcher: one binary, invoked through the `ai.chatgpt`,
+# `ai.debate`, … symlinks (argv[0] selects the provider/command).  Installed as
+# `ai.cli` because `bin/ai/` is still the Python ai.save package.
+add_executable(ai.cli src/ai_main.cpp)
+target_link_libraries(ai.cli PRIVATE prompt_lib)
+
 if (CMAKE_BUILD_TYPE STREQUAL "Debug")
     enable_testing()
     add_subdirectory(tests)
@@ -149,4 +176,16 @@ endif()
 
 # Component "prompt" keeps `cmake --install --component prompt` from also
 # installing the FetchContent'd dependencies (httplib/date) into the prefix.
-install(TARGETS prompt md.extract RUNTIME DESTINATION bin COMPONENT prompt)
+install(TARGETS prompt md.extract ai.cli RUNTIME DESTINATION bin COMPONENT prompt)
+
+# `ai.chatgpt`, `ai.debate`, `ai.keys`, … are the same native binary; argv[0]
+# selects the command.  Created at install time so the repo's `bin/ai/` Python
+# package (ai.save) keeps its directory.
+set(PROMPT_AI_COMMANDS
+    ai.lms ai.openai ai.openrouter ai.keys)
+install(CODE "
+    foreach(command IN ITEMS ${PROMPT_AI_COMMANDS})
+        execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink ai.cli
+            \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/bin/\${command}\")
+    endforeach()
+" COMPONENT prompt)
