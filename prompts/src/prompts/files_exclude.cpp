@@ -13,7 +13,7 @@ namespace prompt::prompts {
 namespace {
 
 constexpr std::string_view kSummary =
-    "Exclude files from every later file prompt in the chain (fuzzy-picked when no pattern is given).";
+    "Exclude files from every file prompt in the same batch (fuzzy-picked when no pattern is given).";
 
 void execute_files_exclude(view const& v, result& r) {
     file_filter const filter = file_filter::from(v.prior, v.env);
@@ -66,10 +66,11 @@ void render_help_files_exclude(std::ostream& os) {
     os << R"EOF(Usage: prompt .files.exclude [PATTERN...]
        prompt .files.exclude --clear | --list
 
-Exclude files from every later file prompt in the chain: `.files`, `.read`,
+Exclude files from every file prompt in the same batch: `.files`, `.read`,
 `.files.grep`, `.read.grep`, `.grep`, `.glob`, `.git.files`, `.git-dirty`,
 `.git.diff`, `.git.worktree.*`, `.verify`, `.commit` and the other prompts that
-select or embed files.
+select or embed files. The filter is batch-wide, so it applies even when written
+after the file prompts it affects (a sink such as `.ai.*` still ends the batch).
 
 A PATTERN is matched against a file's absolute path, its path relative to the
 git root, its path relative to `.files.scope`, and its basename. `*` and `?` are
@@ -94,7 +95,7 @@ Examples:
 
 } // namespace
 
-bool const registered_files_exclude = prompt::register_file_filter(
-    "files.exclude", kSummary, &execute_files_exclude, &render_help_files_exclude);
+bool const registered_files_exclude =
+    prompt::register_file_filter("files.exclude", kSummary, &execute_files_exclude, &render_help_files_exclude);
 
 } // namespace prompt::prompts

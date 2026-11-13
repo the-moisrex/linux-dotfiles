@@ -234,6 +234,26 @@ bool any_sequential(std::span<segment const> segs) {
                                [](segment const& seg) { return seg.desc->emits_files || seg.desc->filters_files; });
 }
 
+// `.files.exclude`/`.files.scope` set chain-wide state, so they run before the
+// other segments of their batch regardless of argv position: a filter written
+// after a file prompt still applies to it. Filter steps emit nothing, so the
+// reorder does not change the output; results stay indexed by argv position.
+std::vector<std::size_t> batch_execution_order(std::span<segment const> segs,
+                                               std::span<prompt::prompt_invocation const> invs) {
+    auto const is_filter = [&](std::size_t k) {
+        return segs[k].desc->filters_files && !invocation_wants_help(invs[k]);
+    };
+    std::vector<std::size_t> order;
+    order.reserve(segs.size());
+    for (std::size_t k = 0; k < segs.size(); ++k) {
+        if (is_filter(k)) order.push_back(k);
+    }
+    for (std::size_t k = 0; k < segs.size(); ++k) {
+        if (!is_filter(k)) order.push_back(k);
+    }
+    return order;
+}
+
 void write_segment(int fd, prompt::segment_outcome const& outcome) {
     std::string const blob = prompt::encode_outcome(outcome);
     std::size_t offset = 0;
@@ -715,9 +735,10 @@ Notes:
                 segments, [&](segment const& seg) { return make_view(seg.name, seg.args, seg.body, declarations); });
         } else {
             // Sequential: each segment sees the facts the finished ones
-            // published (last writer wins), exactly like the sink path.
+            // published (last writer wins), exactly like the sink path. Filter
+            // steps run first so they apply to the whole batch.
             prompt::facts artifacts;
-            for (std::size_t i = 0; i < count; ++i) {
+            for (std::size_t const i : batch_execution_order(segments, chain.invocations)) {
                 auto const& inv = chain.invocations[i];
                 if (invocation_wants_help(inv)) {
                     outcomes[i] = render_help_result(*segments[i].desc);
@@ -809,9 +830,12 @@ Notes:
             // writer wins), so a file prompt can skip what an earlier one emitted.
             // Seed with the facts earlier batches left in `state.known`, so the
             // first segment of this batch still sees them (the parallel path
-            // passes `declarations`, which is the same base).
+            // passes `declarations`, which is the same base). Filter steps run
+            // first so they apply to the whole batch.
             prompt::facts artifacts = state.known;
-            for (std::size_t k = 0; k < size; ++k) {
+            for (std::size_t const k : batch_execution_order(
+                     run_segments,
+                     std::span<prompt::prompt_invocation const>(chain.invocations).subspan(run.begin, size))) {
                 std::size_t const i = run.begin + k;
                 auto const& inv = chain.invocations[i];
                 if (invocation_wants_help(inv)) {

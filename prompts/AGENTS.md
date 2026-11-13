@@ -160,11 +160,18 @@ pipe at once instead of draining them in turn.
 
 ## Chain-wide file filter (`.files.exclude`, `.files.scope`)
 
-Two silent chain steps narrow what every later file prompt sees; they emit
-nothing (their report goes to stderr), so they never alter the context or the
-clipboard. `src/prompts/files_exclude.cpp` and `files_scope.cpp` register with
-`register_file_filter` (sets `prompt_descriptor::filters_files`, serializing a
-batch so a later `.files`/`.read` in it sees the fact).
+Two silent chain steps narrow what every file prompt in the same batch sees;
+they emit nothing (their report goes to stderr), so they never alter the context
+or the clipboard. `src/prompts/files_exclude.cpp` and `files_scope.cpp` register
+with `register_file_filter` (sets `prompt_descriptor::filters_files`, serializing
+a batch so a later `.files`/`.read` in it sees the fact). Filter steps are
+**batch-global, not positional**: `main.cpp`'s `batch_execution_order` runs every
+`filters_files` segment before the rest of its sink-delimited run, so a filter
+written after a file prompt still applies to it (the prompt emits nothing, so the
+reorder leaves the output untouched). Two consequences: `.files.exclude` steps
+accumulate (union), and `.files.scope` steps collapse to the last one in the
+batch (no mid-batch scope changes). A sink (`.ai.*`, `.clear`, `.save`) ends the
+batch, so a filter after it only affects the following batch.
 
 - **`.files.exclude [PATTERN…]`** publishes `keys::excluded_files`: the union of
   the prior patterns and its own, newline-separated. A pattern is matched

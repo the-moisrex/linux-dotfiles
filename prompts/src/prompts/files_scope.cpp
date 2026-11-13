@@ -12,7 +12,7 @@ namespace prompt::prompts {
 namespace {
 
 constexpr std::string_view kSummary =
-    "Restrict every later file prompt in the chain to one directory (fuzzy-picked when no directory is given).";
+    "Restrict every file prompt in the same batch to one directory (fuzzy-picked when no directory is given).";
 
 void execute_files_scope(view const& v, result& r) {
     file_filter const filter = file_filter::from(v.prior, v.env);
@@ -69,16 +69,17 @@ void render_help_files_scope(std::ostream& os) {
     os << R"EOF(Usage: prompt .files.scope [DIRECTORY]
        prompt .files.scope --clear | --list
 
-Restrict every later file prompt in the chain to DIRECTORY: it becomes the
+Restrict every file prompt in the same batch to DIRECTORY: it becomes the
 default search path of `.grep`, `.glob`, `.files.grep` and `.read.grep`, the
 candidate root of `.files`' and `.git.files`' `fzf` picker, the first place a
 relative FILE argument is resolved, and (for the git prompts) an implicit
 pathspec, so `.git-dirty`, `.git.diff`, `.verify` and `.commit` only see files
-below it.
+below it. The scope is batch-wide, so it applies even when written after the
+file prompts it affects (a sink such as `.ai.*` still ends the batch).
 
 DIRECTORY is resolved like any file argument (exact path, git root, then a
 fuzzy match). With no DIRECTORY, `fzf -m` opens over the directories. Repeated
-invocations replace the scope.
+invocations replace the scope (the last one in the batch wins).
 
 Options:
   --clear        Drop the scope

@@ -68,6 +68,16 @@ check "fzf pick keeps the rest" 3 "$(printf '%s\n' "$out" | grep -c '^File')"
 out=$("$prompt" .files.exclude '*.test.cpp' .files.exclude --clear .files src 2>/dev/null)
 check "clear restores the file" 2 "$(printf '%s\n' "$out" | grep -c '^File')"
 
+# Filters are batch-global, not positional: a filter written after a file
+# prompt still applies to it (the dispatcher runs filter steps first).
+out=$("$prompt" .files src/a.cpp src/b.test.cpp .files.exclude '*.test.cpp' 2>/dev/null)
+check "exclude after file prompt: kept a.cpp" 1 "$(printf '%s\n' "$out" | grep -c '^File src/a[.]cpp$')"
+check "exclude after file prompt: dropped b.test.cpp" 0 "$(printf '%s\n' "$out" | grep -c 'b[.]test[.]cpp')"
+
+out=$("$prompt" .files src/a.cpp .files.scope tests .glob '*.cpp' 2>/dev/null)
+check "scope after file prompt: glob under tests" 1 "$(printf '%s\n' "$out" | grep -c '^/.*tests/t[.]cpp$')"
+check "scope after file prompt: glob not src" 0 "$(printf '%s\n' "$out" | grep -c '^/.*src/a[.]cpp$')"
+
 rm -rf "$stub"
 if [ "$fail" -ne 0 ]; then
     exit 1
