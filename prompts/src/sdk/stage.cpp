@@ -27,12 +27,15 @@ std::optional<std::filesystem::path> resolve_input_file(environment const& env, 
 }
 
 result run_sub_prompt(view const& parent, std::string_view name, std::span<std::string_view const> args,
-                      std::optional<std::string_view> stdin_text, facts const* extra_facts) {
+                      std::optional<std::string_view> stdin_text, facts const* extra_facts, bool inherit_file_scope) {
     auto const* desc = find_prompt(name);
     if (desc == nullptr) throw prompt_error{3, "prompt: prompt '" + std::string(name) + "' not found\n"};
 
     facts prior = parent.prior;
     if (extra_facts != nullptr) prior.merge(*extra_facts, true);
+    // A tool call reads what the model asked for, even if the chain already
+    // embedded that file (which the `keys::files` dedup record would skip).
+    if (!inherit_file_scope) prior.erase(keys::files);
 
     stdin_source in;
     if (stdin_text) in.load(std::string(*stdin_text));

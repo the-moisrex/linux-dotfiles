@@ -95,7 +95,7 @@ outcome run(view const& v, std::string_view text, options const& opts) {
         if (!is_read_only_tool(call.name)) policy_engine.require_chain(chain);
 
         try {
-            auto const res = run_sub_prompt(v, call.name, views_of(argv));
+            auto const res = run_sub_prompt(v, call.name, views_of(argv), std::nullopt, nullptr, false);
             std::string const body = body_of(res);
             blocks += tool_call::format_result(call, body, 0, true);
             record(report, call, body, 0, true);

@@ -152,6 +152,11 @@ add_test(NAME tools_run_readonly
     COMMAND sh -c "printf '```json\\n{\"tool\":\"glob\",\"input\":{\"pattern\":\"*.txt\",\"path\":\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"}}\\n```\\n' | setsid $<TARGET_FILE:prompt> .tools.run")
 set_tests_properties(tools_run_readonly PROPERTIES PASS_REGULAR_EXPRESSION "### Tool: glob")
 
+# A tool call reads a file even when the chain already embedded it: the
+# `keys::files` dedup record is a chain-wide record, not a per-call one.
+add_test(NAME tools_run_reads_embedded_file
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_tools_read_embedded.sh $<TARGET_FILE:prompt>)
+
 # The flat call shape a model actually emits: parameters beside `tool`.
 add_test(NAME tools_run_flat
     COMMAND sh -c "printf '{\"tool\":\"cli\",\"command\":\"echo flat-ok\"}\\n' | $<TARGET_FILE:prompt> .tools.run --yes")

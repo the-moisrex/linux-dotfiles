@@ -126,8 +126,11 @@ struct declaration {
 
 // Run another registered prompt in-process with a fresh result. The child sees
 // the parent's environment and facts (plus `extra_facts`); its own stdin is the
-// optional `stdin_text`. Errors propagate to the caller as usual.
+// optional `stdin_text`. `inherit_file_scope` is false for a tool call, which
+// must read a file even when the chain already embedded it (the `keys::files`
+// dedup record is dropped). Errors propagate to the caller as usual.
 result run_sub_prompt(view const& parent, std::string_view name, std::span<std::string_view const> args,
-                      std::optional<std::string_view> stdin_text = std::nullopt, facts const* extra_facts = nullptr);
+                      std::optional<std::string_view> stdin_text = std::nullopt, facts const* extra_facts = nullptr,
+                      bool inherit_file_scope = true);
 
 } // namespace prompt

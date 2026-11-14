@@ -111,6 +111,10 @@ class facts {
 
     [[nodiscard]] std::optional<std::string_view> get(std::string_view key) const;
 
+    // Drop a key (used when a child prompt must not inherit a chain-wide
+    // record, e.g. the file dedup scope of an in-process tool call).
+    void erase(std::string_view key);
+
     [[nodiscard]] bool empty() const { return entries_.empty(); }
     [[nodiscard]] std::size_t size() const { return entries_.size(); }
     // The ordered pairs, for a serializer (the stash store) and for `--facts`

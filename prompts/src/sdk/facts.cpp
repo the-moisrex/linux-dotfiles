@@ -19,6 +19,10 @@ std::optional<std::string_view> facts::get(std::string_view key) const {
     return it->value;
 }
 
+void facts::erase(std::string_view key) {
+    std::erase_if(entries_, [key](entry const& e) { return e.key == key; });
+}
+
 void facts::merge(facts const& other, bool overwrite) {
     for (auto const& item : other.entries_) {
         if (overwrite) {
