@@ -121,6 +121,7 @@ add_library(prompt_lib OBJECT
     src/sdk/signals.cpp
     src/sdk/schema.cpp
     src/sdk/tool_call.cpp
+    src/sdk/tool_exec.cpp
     ${EXTRACT_SRCS}
     ${COMPRESS_SRCS}
     ${AI_SRCS}

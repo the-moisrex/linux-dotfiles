@@ -1,6 +1,7 @@
 #include "../diagnostics.hpp"
 #include "../files.hpp"
 #include "../http.hpp"
+#include "../models.hpp"
 #include "../sentinel.hpp"
 #include "../sse.hpp"
 #include "../uuid.hpp"
@@ -352,8 +353,8 @@ class chatgpt_provider : public provider {
               .label = "ChatGPT",
               .origin = "https://chatgpt.com",
               .session_target = "chatgpt.com",
-              .default_model = "auto",
-              .models = {"auto", "gpt-5", "gpt-5-mini", "gpt-4o", "gpt-4o-mini", "o3", "o4-mini"},
+              .default_model = std::string(models::default_model("chatgpt")),
+              .models = models::list("chatgpt"),
               .inline_limit = 48UL * 1024UL,
               .needs_session = true,
               .api = false,

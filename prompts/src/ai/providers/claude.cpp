@@ -1,12 +1,12 @@
 #include "../diagnostics.hpp"
 #include "../files.hpp"
 #include "../http.hpp"
+#include "../models.hpp"
 #include "../sse.hpp"
 #include "../uuid.hpp"
 #include "provider.hpp"
 #include "registry.hpp"
 #include <algorithm>
-#include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
@@ -75,21 +75,9 @@ std::string title_of(std::string_view prompt) {
 }
 
 std::optional<std::string> model_alias(std::string const& requested) {
-    static std::array<std::pair<std::string_view, std::string_view>, 8> const aliases{{
-        {"auto", ""},
-        {"default", ""},
-        {"sonnet", "claude-sonnet-4-5-20250929"},
-        {"sonnet-4-5", "claude-sonnet-4-5-20250929"},
-        {"opus", "claude-opus-4-1-20250805"},
-        {"opus-4-1", "claude-opus-4-1-20250805"},
-        {"haiku", "claude-haiku-4-5-20251001"},
-        {"haiku-4-5", "claude-haiku-4-5-20251001"},
-    }};
-    for (auto const& [name, value] : aliases) {
-        if (requested == name) {
-            if (value.empty()) return std::nullopt;
-            return std::string(value);
-        }
+    if (auto const alias = models::resolve_alias("claude", requested)) {
+        if (alias->empty()) return std::nullopt;
+        return std::string(*alias);
     }
     return requested;
 }
@@ -124,8 +112,8 @@ class claude_provider : public provider {
               .label = "Claude",
               .origin = "https://claude.ai",
               .session_target = "claude.ai",
-              .default_model = "auto",
-              .models = {"auto", "sonnet", "opus", "haiku"},
+              .default_model = std::string(models::default_model("claude")),
+              .models = models::list("claude"),
               .inline_limit = 256UL * 1024UL,
               .needs_session = true,
               .api = false,

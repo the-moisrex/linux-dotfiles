@@ -1,8 +1,12 @@
+#include "../ai/agent_loop.hpp"
 #include "../ai/cli.hpp"
+#include "../ai/models.hpp"
 #include "../ai/providers/registry.hpp"
+#include "../ai/sink_session.hpp"
 #include "../ai/state.hpp"
 #include "../core/fs.hpp"
 #include "../core/process.hpp"
+#include "../core/strings.hpp"
 #include "../sdk/completion.hpp"
 #include "../sdk/embed.hpp"
 #include "../sdk/errors.hpp"
@@ -11,9 +15,11 @@
 #include "../sdk/sink.hpp"
 #include "../sdk/stage.hpp"
 #include "../sdk/terminal.hpp"
+#include "../sdk/tool_exec.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -175,6 +181,73 @@ void render_help_ai_debate(std::ostream& out) {
         << "    the last debate between the same providers and --new discards it.\n";
 }
 
+// The model candidates for one provider, offered after `-m`/`--model` (and for
+// the `--model=` form). Returns true when the token is a model position, so a
+// caller can fall back to its other candidates otherwise.
+bool complete_ai_model(prompt::completion_request const& request, std::ostream& out, std::string_view provider) {
+    constexpr std::string_view kModelFlag = "--model=";
+    bool const equals_form = request.prefix.starts_with(kModelFlag);
+    bool const value_position =
+        !request.prior_args.empty() && (request.prior_args.back() == "-m" || request.prior_args.back() == "--model");
+    if (!equals_form && !value_position) return false;
+
+    auto const models = ai::models::list(provider);
+    std::string_view const default_model = ai::models::default_model(provider);
+    auto const description = [&](std::string const& model) -> std::string_view {
+        return std::string_view{model} == default_model ? "default model" : std::string_view{};
+    };
+
+    if (equals_form) {
+        std::string_view const typed = request.prefix.substr(kModelFlag.size());
+        for (auto const& model : models) {
+            if (!prompt::completion::matches(typed, model)) continue;
+            std::string value{kModelFlag};
+            value += model;
+            prompt::completion::write_item(out, value, description(model));
+        }
+        return true;
+    }
+    for (auto const& model : models) {
+        if (prompt::completion::matches(request.prefix, model))
+            prompt::completion::write_item(out, model, description(model));
+    }
+    return true;
+}
+
+void complete_ai_chatgpt(prompt::completion_request const& request, std::ostream& out) {
+    complete_ai_model(request, out, "chatgpt");
+}
+void complete_ai_claude(prompt::completion_request const& request, std::ostream& out) {
+    complete_ai_model(request, out, "claude");
+}
+void complete_ai_dseek(prompt::completion_request const& request, std::ostream& out) {
+    complete_ai_model(request, out, "dseek");
+}
+void complete_ai_gap(prompt::completion_request const& request, std::ostream& out) {
+    complete_ai_model(request, out, "gap");
+}
+void complete_ai_gemini(prompt::completion_request const& request, std::ostream& out) {
+    complete_ai_model(request, out, "gemini");
+}
+void complete_ai_grok(prompt::completion_request const& request, std::ostream& out) {
+    complete_ai_model(request, out, "grok");
+}
+void complete_ai_kimi(prompt::completion_request const& request, std::ostream& out) {
+    complete_ai_model(request, out, "kimi");
+}
+void complete_ai_perplexity(prompt::completion_request const& request, std::ostream& out) {
+    complete_ai_model(request, out, "perplexity");
+}
+void complete_ai_lms(prompt::completion_request const& request, std::ostream& out) {
+    complete_ai_model(request, out, "lms");
+}
+void complete_ai_openai(prompt::completion_request const& request, std::ostream& out) {
+    complete_ai_model(request, out, "openai");
+}
+void complete_ai_openrouter(prompt::completion_request const& request, std::ostream& out) {
+    complete_ai_model(request, out, "openrouter");
+}
+
 void complete_ai_debate(prompt::completion_request const& request, std::ostream& out) {
     using prompt::completion::item;
     static constexpr std::array<item, 15> kProviders = {
@@ -196,8 +269,25 @@ void complete_ai_debate(prompt::completion_request const& request, std::ostream&
             {.value = "openrouter", .description = "OpenRouter"},
         },
     };
-    // -m/--model takes PROVIDER=MODEL, so complete the provider half there.
+    // -m/--model takes PROVIDER=MODEL, so complete the provider half there,
+    // and the model half once a provider is named.
     if (!request.prior_args.empty() && (request.prior_args.back() == "-m" || request.prior_args.back() == "--model")) {
+        auto const equals = request.prefix.find('=');
+        if (equals != std::string_view::npos) {
+            std::string_view const provider = request.prefix.substr(0, equals);
+            std::string_view const typed = request.prefix.substr(equals + 1);
+            if (auto const* entry = ai::models::find(provider)) {
+                for (auto const& model : ai::models::list(provider)) {
+                    if (!prompt::completion::matches(typed, model)) continue;
+                    std::string value{provider};
+                    value += '=';
+                    value += model;
+                    prompt::completion::write_item(
+                        out, value, std::string_view{model} == entry->default_model ? "default model" : "");
+                }
+                return;
+            }
+        }
         for (auto const& provider : kProviders) {
             std::string value{provider.value};
             value += '=';
@@ -272,158 +362,353 @@ bool native_ai_provider(std::string_view name) {
 // the chain and clipboard never see frames.
 void execute_ai_native(view const& v, result& r, std::string_view provider, std::span<std::string_view const> args,
                        std::string_view context) {
-    auto const canonical = ai::canonical_provider(provider);
-    if (!canonical) throw soft_error{"ai." + std::string(provider) + ": unknown provider\n"};
-    auto* instance = ai::find_provider(*canonical);
-    if (instance == nullptr) throw soft_error{"ai." + std::string(provider) + ": unknown provider\n"};
-
-    std::vector<std::string> argv;
-    argv.reserve(args.size());
-    for (std::string_view const arg : args) argv.emplace_back(arg);
-
-    ai::cli_options options;
-    try {
-        options = ai::parse_cli_options(*instance, argv);
-    } catch (std::exception const& failure) {
-        throw usage_error{"ai." + std::string(provider) + ": " + failure.what() + "\n"};
-    }
-    if (options.interactive) {
-        throw usage_error{"ai." + std::string(provider) +
-                          ": -i/--interactive cannot be used in a prompt chain; run it directly\n"};
-    }
-    if (!options.prompt.empty()) {
-        throw usage_error{"ai." + std::string(provider) +
-                          ": positional prompt text is not supported in a chain; put instructions in "
-                          "`.note \"...\"` before the sink or use --system\n"};
-    }
-    if (options.print_prompt) {
+    auto setup = ai::prepare_sink(provider, args);
+    if (setup.options.print_prompt) {
         r.out = std::string(context);
         return;
     }
-    if (options.list) {
-        r.out = ai::list_models_text(*instance, options);
+    if (setup.options.list) {
+        r.out = ai::list_models_text(*setup.instance, setup.options);
         return;
     }
-    if (options.print_session) {
-        r.out = ai::session_report_text(*instance, options);
+    if (setup.options.print_session) {
+        r.out = ai::session_report_text(*setup.instance, setup.options);
         return;
     }
 
-    std::string const scope = options.terminal_scope.empty() ? ai::state::terminal_scope() : options.terminal_scope;
-    ai::state::conversation_record resume_record;
-    bool has_resume = false;
-    if (options.new_) {
-        ai::state::clear(*canonical, scope);
-    } else if (options.reply) {
-        auto loaded = ai::state::load_terminal(*canonical, scope);
-        if (!loaded) {
-            throw soft_error{"ai." + std::string(provider) +
-                             ": no chat in this terminal to reply to; start one with ai." + *canonical + "\n"};
-        }
-        resume_record = *loaded;
-        has_resume = true;
-    } else if (options.continue_) {
-        if (auto loaded = ai::state::load(*canonical)) {
-            resume_record = *loaded;
-            has_resume = true;
-        }
-    }
-
-    ai::session::match match;
-    if (instance->info().needs_session) {
-        ai::session::options session_options;
-        session_options.browser = options.browser;
-        session_options.profile = options.profile;
-        session_options.family = options.family;
-        session_options.open_only = options.open_only;
-        session_options.exact = options.exact;
-        try {
-            auto found = ai::session::load(instance->info().session_target, session_options);
-            if (!found) {
-                throw soft_error{"ai." + std::string(provider) + ": no signed-in session found for " +
-                                 instance->info().session_target + "; open " + instance->info().origin +
-                                 " in a browser once\n"};
-            }
-            match = *found;
-        } catch (soft_error const&) {
-            throw;
-        } catch (std::exception const& failure) {
-            throw soft_error{"ai." + std::string(provider) + ": " + failure.what() + "\n"};
-        }
-    }
-
-    std::string requested = options.model;
-    if (requested.empty() && has_resume) requested = resume_record.model;
-    std::string model;
-    try {
-        model = instance->resolve_model(requested, instance->info().default_base_url);
-    } catch (std::exception const& failure) {
-        throw soft_error{"ai." + std::string(provider) + ": " + failure.what() + "\n"};
-    }
-
-    ai::open_options open;
-    open.system = options.system;
-    open.model = options.model;
-    open.debug = options.debug;
-    open.timeout = options.timeout;
-    open.base_url = options.base_url;
-    open.api_key = options.api_key;
-    open.params = options.params;
-    if (has_resume) {
-        open.conversation_id = resume_record.conversation_id;
-        open.history = resume_record.history;
-        open.resume = resume_record.resume;
-    }
-
-    std::unique_ptr<ai::conversation> chat;
-    try {
-        chat = instance->open(match, model, open);
-    } catch (std::exception const& failure) {
-        throw soft_error{"ai." + std::string(provider) + ": " + failure.what() + "\n"};
-    }
-
-    ai::turn_options turn;
-    turn.json = options.json;
-    turn.raw = options.raw;
-    turn.tty = ::isatty(STDOUT_FILENO) != 0;
-    turn.no_color = options.no_color;
-    turn.debug = options.debug;
-    turn.thinking = options.thinking;
-    turn.prompt_file = options.prompt_file;
-    turn.prompt_limit = options.prompt_limit;
-    turn.files = chat->turns() == 0 ? options.files : std::vector<std::string>{};
-    turn.width = options.width;
-    turn.height = options.height;
-    if (turn.tty) {
-        winsize size{};
-        if (::ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0) {
-            if (turn.width == 0 && size.ws_col != 0) turn.width = size.ws_col;
-            if (turn.height == 0 && size.ws_row != 0) turn.height = size.ws_row;
-        }
-    }
+    auto session = ai::open_sink_session(std::move(setup));
+    ai::turn_options turn = ai::make_turn_options(session.options, *session.chat);
 
     auto out = [&v, &r](std::string_view chunk) { write_stdout(v, r, chunk); };
     auto err = [&v, &r](std::string_view chunk) { write_stderr(v, r, chunk); };
-    auto const outcome = ai::run_turn(*chat, *instance, std::string(context), turn, out, err);
+    auto const outcome = ai::run_turn(*session.chat, *session.instance, std::string(context), turn, out, err);
     r.out = outcome.answer;
 
     if (outcome.status == 0) {
-        try {
-            ai::state::conversation_record record;
-            record.conversation_id = chat->conversation_id();
-            record.model = chat->model();
-            record.history = chat->history();
-            record.resume = chat->resume();
-            ai::state::save(*canonical, record, scope);
-        } catch (std::exception const&) {
-            // A state write can never fail the turn.
-            (void)0;
-        }
+        ai::save_sink_state(session);
         r.published.set(keys::ai_provider, provider);
         if (!r.out.empty()) r.published.set(keys::ai_answer, r.out);
         return;
     }
     throw prompt_error{1, "ai." + std::string(provider) + ": the turn failed\n", r.out, r.no_clipboard, v.in.piped()};
+}
+
+// ---- `.ai.loop`: the agentic tool loop ------------------------------------
+
+std::vector<std::string_view> views_of(std::vector<std::string> const& values) {
+    std::vector<std::string_view> out;
+    out.reserve(values.size());
+    for (auto const& value : values) out.push_back(value);
+    return out;
+}
+
+// A loop flag is either `--flag value` or `--flag=value`. `value` is empty for
+// the first form, which means "read the next argument".
+struct flag_match {
+    bool hit = false;
+    std::string_view value;
+};
+
+flag_match match_flag(std::string_view arg, std::string_view flag) {
+    if (arg == flag) return {.hit = true, .value = {}};
+    if (arg.size() > flag.size() && arg.starts_with(flag) && arg[flag.size()] == '=')
+        return {.hit = true, .value = arg.substr(flag.size() + 1)};
+    return {};
+}
+
+struct loop_cli {
+    ai::agent_loop_options loop;
+    bool yes = false;
+    bool print_prompt = false;
+    bool read_only = false;
+    bool no_agents = false;
+    bool any = false;
+    std::string tools;
+    std::string provider;
+    std::vector<std::string_view> forward;
+};
+
+std::size_t parse_positive(std::string_view flag, std::string_view text) {
+    std::size_t value = 0;
+    auto const [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc{} || ptr != text.data() + text.size() || value == 0) {
+        throw usage_error{"ai.loop: " + std::string(flag) + " needs a positive number\n"};
+    }
+    return value;
+}
+
+// `.ai.loop [PROVIDER]` and the `.ai.<provider>.loop` aliases: the provider is
+// the name baked into the registration, or the first bare argument.
+std::string provider_from_name(std::string_view name) {
+    constexpr std::string_view prefix = "ai.";
+    constexpr std::string_view suffix = ".loop";
+    if (name.starts_with(prefix) && name.ends_with(suffix) && name.size() > prefix.size() + suffix.size()) {
+        return std::string(name.substr(prefix.size(), name.size() - prefix.size() - suffix.size()));
+    }
+    return {};
+}
+
+loop_cli parse_loop_args(view const& v) {
+    loop_cli cli;
+    cli.provider = provider_from_name(v.name);
+
+    std::size_t i = 0;
+    if (cli.provider.empty() && !v.args.empty()) {
+        std::string_view const first = v.args[0];
+        if (!first.empty() && first.front() != '-') {
+            if (auto const canonical = canonical_provider(first)) {
+                cli.provider = *canonical;
+                i = 1;
+            }
+        }
+    }
+
+    auto take_value = [&](std::string_view flag) -> std::string_view {
+        if (i + 1 >= v.args.size()) throw usage_error{"ai.loop: " + std::string(flag) + " needs a value\n"};
+        return v.args[++i];
+    };
+
+    for (; i < v.args.size(); ++i) {
+        std::string_view const arg = v.args[i];
+        // Separate `if`s with `continue` rather than one `else if` chain: an
+        // init-statement per branch would shadow the previous one (-Wshadow),
+        // and assigning inside the condition is bugprone.
+        auto match_value = [&](std::string_view flag) -> std::optional<std::string_view> {
+            auto const m = match_flag(arg, flag);
+            if (!m.hit) return std::nullopt;
+            return m.value.empty() ? take_value(flag) : m.value;
+        };
+
+        if (auto value = match_value("--max-turns")) {
+            cli.loop.max_turns = static_cast<int>(parse_positive("--max-turns", *value));
+            continue;
+        }
+        if (auto value = match_value("--max-calls")) {
+            cli.loop.max_calls_per_turn = parse_positive("--max-calls", *value);
+            continue;
+        }
+        if (auto value = match_value("--tool-head")) {
+            cli.loop.tool_head_lines = parse_positive("--tool-head", *value);
+            continue;
+        }
+        if (auto value = match_value("--tool-bytes")) {
+            cli.loop.tool_max_bytes = parse_positive("--tool-bytes", *value);
+            continue;
+        }
+        if (auto value = match_value("--tools")) {
+            cli.tools = std::string(*value);
+            continue;
+        }
+        if (auto value = match_value("--provider")) {
+            cli.provider = std::string(*value);
+            continue;
+        }
+        if (arg == "--read-only") {
+            cli.read_only = true;
+        } else if (arg == "--no-agents") {
+            cli.no_agents = true;
+        } else if (arg == "--show-tools") {
+            cli.loop.show_tools = true;
+        } else if (arg == "--transcript") {
+            cli.loop.transcript = true;
+        } else if (arg == "--yes") {
+            cli.yes = true;
+        } else if (arg == "--print-prompt") {
+            cli.print_prompt = true;
+        } else if (arg == "--any" || arg == "--global") {
+            cli.any = true;
+        } else if (arg != "--here") { // --here is the default
+            cli.forward.push_back(arg);
+        }
+    }
+    return cli;
+}
+
+std::string build_agent_message(view const& v, loop_cli const& cli) {
+    std::string out;
+    out += "# Agent\n\n";
+    out += "You are an autonomous coding agent working in a terminal. You have tools; use them.\n";
+    out += "Work until the task is complete, then answer in plain prose with NO tool block.\n\n";
+
+    std::error_code ec;
+    auto const cwd = std::filesystem::current_path(ec);
+    if (!ec) out += "Working directory: " + cwd.string() + "\n";
+    if (!v.env.git_root.empty()) out += "Git root: " + v.env.git_root.string() + "\n";
+    out += "\nRules:\n";
+    out += "- Read a file before you change it; use `read`, `grep` and `glob` to find things.\n";
+    out += "- Use `edit` for a targeted change and `write` to create or replace a whole file.\n";
+    out += "- Use `cli` to run commands (build, tests, git).\n";
+    out += "- Batch independent calls into one answer; split them only when one depends on another.\n";
+    out += "- Never guess a file's contents.\n";
+
+    std::vector<std::string> catalog_args{"--for", "chat"};
+    if (!cli.tools.empty()) {
+        catalog_args.emplace_back("--only");
+        catalog_args.push_back(cli.tools);
+    } else if (cli.read_only) {
+        catalog_args.emplace_back("--exclude");
+        catalog_args.emplace_back("edit,write,cli,run");
+    }
+    auto const catalog = run_sub_prompt(v, "tools", views_of(catalog_args));
+    text::append_block(out, catalog.out);
+
+    if (!cli.no_agents && !v.env.git_root.empty()) {
+        auto const agents = run_sub_prompt(v, "agents", {});
+        text::append_block(out, agents.out);
+    }
+
+    out += "\n# Task\n\n";
+    out += v.text;
+    return out;
+}
+
+void execute_ai_loop(view const& v, result& r) {
+    loop_cli const cli = parse_loop_args(v);
+
+    std::string provider = cli.provider;
+    if (provider.empty()) {
+        if (auto const prior = v.prior.get(keys::ai_provider); prior && *prior != "debate") {
+            if (auto const canonical = canonical_provider(*prior)) provider = *canonical;
+        }
+    }
+    if (provider.empty()) {
+        if (auto const last = last_ai_provider(cli.any); last && *last != "debate") {
+            if (auto const canonical = canonical_provider(*last)) provider = *canonical;
+        }
+    }
+    if (provider.empty()) {
+        throw usage_error{"ai.loop: no provider given and no chat found; name one, e.g. `.ai.loop gap`\n"};
+    }
+
+    std::string const initial = build_agent_message(v, cli);
+    if (cli.print_prompt) {
+        r.out = initial;
+        return;
+    }
+
+    auto setup = ai::prepare_sink(provider, cli.forward);
+    if (setup.options.list) {
+        r.out = ai::list_models_text(*setup.instance, setup.options);
+        return;
+    }
+    if (setup.options.print_session) {
+        r.out = ai::session_report_text(*setup.instance, setup.options);
+        return;
+    }
+    auto session = ai::open_sink_session(std::move(setup));
+
+    int turn_number = 0;
+    ai::agent_loop_io io;
+    io.turn = [&](std::string const& prompt) {
+        ++turn_number;
+        write_stderr(v, r,
+                     "ai.loop: turn " + std::to_string(turn_number) + "/" + std::to_string(cli.loop.max_turns) + "\n");
+        auto turn_options = ai::make_turn_options(session.options, *session.chat);
+        auto out = [&v, &r](std::string_view chunk) { write_stdout(v, r, chunk); };
+        auto err = [&v, &r](std::string_view chunk) { write_stderr(v, r, chunk); };
+        return ai::run_turn(*session.chat, *session.instance, prompt, turn_options, out, err);
+    };
+    io.run_tools = [&v, &cli](std::string_view answer) -> std::optional<std::string> {
+        tool_exec::options exec_options;
+        exec_options.yes = cli.yes;
+        exec_options.max_calls = cli.loop.max_calls_per_turn;
+        auto const outcome = tool_exec::run(v, answer, exec_options);
+        if (outcome.calls.empty()) return std::nullopt;
+        return outcome.blocks;
+    };
+    io.status = [&v, &r](std::string_view text) { write_stderr(v, r, text); };
+
+    auto const result = ai::run_agent_loop(initial, cli.loop, io);
+
+    if (result.status != 0) {
+        throw prompt_error{result.status, "ai.loop: " + result.error + "\n", r.out, r.no_clipboard, v.in.piped()};
+    }
+    if (result.exhausted) {
+        write_stderr(v, r,
+                     "ai.loop: stopped after " + std::to_string(result.turns) +
+                         " turns while the model was still calling tools\n");
+    }
+
+    ai::save_sink_state(session);
+    r.out = cli.loop.transcript ? result.transcript : result.answer;
+    r.published.set(keys::ai_provider, provider);
+    if (!r.out.empty()) r.published.set(keys::ai_answer, r.out);
+}
+
+void render_help_ai_loop(std::ostream& out) {
+    out << "Usage: prompt <other prompts...> .ai.loop [PROVIDER] [LOOP-OPTIONS] [SINK-OPTIONS] [PROVIDER-OPTIONS]\n"
+        << "       prompt .ai.<provider>.loop [LOOP-OPTIONS] [SINK-OPTIONS] [PROVIDER-OPTIONS]\n"
+        << "\n"
+        << "Run an agentic tool loop: send the task to the AI, run the tool calls in its\n"
+        << "answer, feed the results back, and repeat until it answers without a call.\n"
+        << "\n"
+        << "  prompt .note \"add a --dry-run flag to the save prompt\" .ai.gap.loop\n"
+        << "\n"
+        << "The first message carries the agent preamble, the `.tools --for chat` catalog\n"
+        << "(read, grep, glob, files, edit, write, cli, run), the project's AGENTS.md and\n"
+        << "the chain context. Each later turn carries only the `### Tool:` results, so the\n"
+        << "conversation stays coherent. The final answer becomes the chain context and\n"
+        << "the clipboard; the streamed turns are display-only. The chat is saved, so a\n"
+        << "later `.ai.reply` continues it.\n"
+        << "\n"
+        << "The provider is the one baked into the alias (`.ai.gap.loop`), else a leading\n"
+        << "PROVIDER or --provider, else the AI sink earlier in the chain, else the chat\n"
+        << "this terminal used last. `--any` reads the globally newest chat.\n"
+        << "\n";
+    render_sink_help(out);
+    out << "\n"
+        << "Loop options:\n"
+        << "  --max-turns N            Assistant turns before giving up (default 25)\n"
+        << "  --max-calls N            Tool calls per turn (default 16)\n"
+        << "  --tool-head N            Lines kept per tool result (default 400)\n"
+        << "  --tool-bytes N           Bytes kept per tool result (default 65536)\n"
+        << "  --tools NAME[,NAME...]   Only these tools in the catalog\n"
+        << "  --read-only              Drop edit/write/cli/run from the catalog\n"
+        << "  --no-agents              Do not embed AGENTS.md and friends\n"
+        << "  --show-tools             Print each tool result on stderr\n"
+        << "  --transcript             Final context is the whole loop, not the last answer\n"
+        << "  --yes                    Turn policy asks into allows (never a deny)\n"
+        << "  --print-prompt           Print the assembled first message and exit\n"
+        << "  --provider NAME          Use this provider\n"
+        << "  --any, --global          Infer the provider from the globally newest chat\n"
+        << "  --here                   Infer it from this terminal (the default)\n"
+        << "\n"
+        << "Notes:\n"
+        << "  - Read-only tools run freely; edit/write/cli/run go through the policy\n"
+        << "    (~/.config/prompt/policy, <git-root>/.prompt/policy), which asks by default.\n"
+        << "  - A failed tool call is fed back as `Status: failed`, so the model can retry.\n"
+        << "  - Every provider option (`-m`, `-s`, `-c`, `--new`, `--timeout`, …) is forwarded.\n"
+        << "\n"
+        << "Examples:\n"
+        << "  prompt .note \"fix the failing test\" .ai.gap.loop\n"
+        << "  prompt .note \"review src/main.cpp\" .ai.dseek.loop --read-only\n"
+        << "  prompt .note \"...\" .ai.loop gap --max-turns 10 --yes\n"
+        << "  prompt .note \"...\" .ai.gap.loop --print-prompt\n";
+}
+
+void complete_ai_loop(prompt::completion_request const& request, std::ostream& out) {
+    using prompt::completion::item;
+    static constexpr std::array<item, 15> kProviders = {
+        {
+            {.value = "chatgpt", .description = "ChatGPT"},
+            {.value = "claude", .description = "Claude"},
+            {.value = "dseek", .description = "DeepSeek"},
+            {.value = "deepseek", .description = "DeepSeek (alias)"},
+            {.value = "gap", .description = "GapGPT"},
+            {.value = "gemini", .description = "Gemini"},
+            {.value = "grok", .description = "Grok"},
+            {.value = "kimi", .description = "Kimi"},
+            {.value = "perplexity", .description = "Perplexity"},
+            {.value = "pplx", .description = "Perplexity (alias)"},
+            {.value = "lms", .description = "LM Studio (local)"},
+            {.value = "lmstudio", .description = "LM Studio (alias)"},
+            {.value = "openai", .description = "OpenAI API"},
+            {.value = "oai", .description = "OpenAI API (alias)"},
+            {.value = "openrouter", .description = "OpenRouter"},
+        },
+    };
+    if (prompt::completion::write_values_after_flag(out, request, "--provider", kReplyProviders)) return;
+    prompt::completion::write_items(out, request.prefix, kProviders);
 }
 
 void execute_ai_argv(view const& v, result& r, std::string_view provider, std::span<std::string_view const> args,
@@ -688,6 +973,22 @@ void render_help_ai_reply(std::ostream& out) {
         << "  prompt .last.ai .note \"compare with the above\" .ai.reply\n";
 }
 
+// The provider `.ai.reply` will continue, as far as the typed arguments say (an
+// explicit `--provider NAME` or a leading PROVIDER). Used only to pick the model
+// list after `-m`; the runtime resolution also consults the chain facts and the
+// terminal marker.
+std::optional<std::string> reply_provider_from_args(std::span<std::string_view const> args) {
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "--provider" && i + 1 < args.size()) return canonical_provider(args[i + 1]);
+        if (args[i].starts_with("--provider=")) return canonical_provider(args[i].substr(11));
+    }
+    for (auto const& arg : args) {
+        if (arg.empty() || arg.front() == '-') continue;
+        if (auto const provider = canonical_provider(arg)) return provider;
+    }
+    return std::nullopt;
+}
+
 void complete_ai_reply(prompt::completion_request const& request, std::ostream& out) {
     using prompt::completion::item;
     static constexpr std::array<item, 15> kProviders = {
@@ -710,6 +1011,13 @@ void complete_ai_reply(prompt::completion_request const& request, std::ostream& 
         },
     };
     if (prompt::completion::write_values_after_flag(out, request, "--provider", kReplyProviders)) return;
+    if (auto const provider = reply_provider_from_args(request.prior_args)) {
+        if (complete_ai_model(request, out, *provider)) return;
+    } else if (!request.prior_args.empty() &&
+               (request.prior_args.back() == "-m" || request.prior_args.back() == "--model")) {
+        // No provider named yet, so there is no model list to offer.
+        return;
+    }
     prompt::completion::write_items(out, request.prefix, kProviders);
 }
 
@@ -828,49 +1136,49 @@ namespace {
 
 bool const registered_ai_chatgpt = prompt::register_sink(
     "ai.chatgpt", "Send the accumulated chain context to ChatGPT and use its answer as the next context.",
-    &execute_ai_chatgpt, &render_help_ai_chatgpt);
+    &execute_ai_chatgpt, &render_help_ai_chatgpt, &complete_ai_chatgpt);
 
 bool const registered_ai_claude = prompt::register_sink(
     "ai.claude", "Send the accumulated chain context to Claude and use its answer as the next context.",
-    &execute_ai_claude, &render_help_ai_claude);
+    &execute_ai_claude, &render_help_ai_claude, &complete_ai_claude);
 
 bool const registered_ai_dseek = prompt::register_sink(
     "ai.dseek", "Send the accumulated chain context to DeepSeek and use its answer as the next context.",
-    &execute_ai_dseek, &render_help_ai_dseek);
+    &execute_ai_dseek, &render_help_ai_dseek, &complete_ai_dseek);
 
 bool const registered_ai_gap = prompt::register_sink(
     "ai.gap", "Send the accumulated chain context to GapGPT and use its answer as the next context.", &execute_ai_gap,
-    &render_help_ai_gap);
+    &render_help_ai_gap, &complete_ai_gap);
 
 bool const registered_ai_gemini = prompt::register_sink(
     "ai.gemini", "Send the accumulated chain context to Gemini and use its answer as the next context.",
-    &execute_ai_gemini, &render_help_ai_gemini);
+    &execute_ai_gemini, &render_help_ai_gemini, &complete_ai_gemini);
 
 bool const registered_ai_grok = prompt::register_sink(
     "ai.grok", "Send the accumulated chain context to Grok and use its answer as the next context.", &execute_ai_grok,
-    &render_help_ai_grok);
+    &render_help_ai_grok, &complete_ai_grok);
 
 bool const registered_ai_kimi = prompt::register_sink(
     "ai.kimi", "Send the accumulated chain context to Kimi and use its answer as the next context.", &execute_ai_kimi,
-    &render_help_ai_kimi);
+    &render_help_ai_kimi, &complete_ai_kimi);
 
 bool const registered_ai_perplexity = prompt::register_sink(
     "ai.perplexity", "Send the accumulated chain context to Perplexity and use its answer as the next context.",
-    &execute_ai_perplexity, &render_help_ai_perplexity);
+    &execute_ai_perplexity, &render_help_ai_perplexity, &complete_ai_perplexity);
 
 bool const registered_ai_lms = prompt::register_sink(
     "ai.lms", "Send the accumulated chain context to a local LM Studio model and use its answer as the next context.",
-    &execute_ai_lms, &render_help_ai_lms);
+    &execute_ai_lms, &render_help_ai_lms, &complete_ai_lms);
 
 bool const registered_ai_openai = prompt::register_sink(
     "ai.openai",
     "Send the accumulated chain context to the OpenAI API (or any OpenAI-compatible endpoint) and use its answer as "
     "the next context.",
-    &execute_ai_openai, &render_help_ai_openai);
+    &execute_ai_openai, &render_help_ai_openai, &complete_ai_openai);
 
 bool const registered_ai_openrouter = prompt::register_sink(
     "ai.openrouter", "Send the accumulated chain context to OpenRouter and use its answer as the next context.",
-    &execute_ai_openrouter, &render_help_ai_openrouter);
+    &execute_ai_openrouter, &render_help_ai_openrouter, &complete_ai_openrouter);
 
 bool const registered_ai_debate = prompt::register_sink(
     "ai.debate", "Ask two or more AIs the same question and let them verify each other's answers, round after round.",
@@ -879,5 +1187,55 @@ bool const registered_ai_debate = prompt::register_sink(
 bool const registered_ai_reply = prompt::register_sink(
     "ai.reply", "Reply in the last AI chat from this terminal and use its answer as the next context.",
     &execute_ai_reply, &render_help_ai_reply, &complete_ai_reply);
+
+// The agentic loop: `.ai.loop` plus one alias per provider, so the provider is
+// part of the prompt name and the model sees the same tools either way.
+bool const registered_ai_loop = prompt::register_sink(
+    "ai.loop", "Let the AI read and edit files and run commands, turn after turn, until the task is done.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
+
+bool const registered_ai_chatgpt_loop = prompt::register_sink(
+    "ai.chatgpt.loop", "Agentic tool loop on ChatGPT: it reads and edits files and runs commands until done.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
+
+bool const registered_ai_claude_loop = prompt::register_sink(
+    "ai.claude.loop", "Agentic tool loop on Claude: it reads and edits files and runs commands until done.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
+
+bool const registered_ai_dseek_loop = prompt::register_sink(
+    "ai.dseek.loop", "Agentic tool loop on DeepSeek: it reads and edits files and runs commands until done.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
+
+bool const registered_ai_gap_loop = prompt::register_sink(
+    "ai.gap.loop", "Agentic tool loop on GapGPT: it reads and edits files and runs commands until done.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
+
+bool const registered_ai_gemini_loop = prompt::register_sink(
+    "ai.gemini.loop", "Agentic tool loop on Gemini: it reads and edits files and runs commands until done.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
+
+bool const registered_ai_grok_loop = prompt::register_sink(
+    "ai.grok.loop", "Agentic tool loop on Grok: it reads and edits files and runs commands until done.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
+
+bool const registered_ai_kimi_loop = prompt::register_sink(
+    "ai.kimi.loop", "Agentic tool loop on Kimi: it reads and edits files and runs commands until done.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
+
+bool const registered_ai_perplexity_loop = prompt::register_sink(
+    "ai.perplexity.loop", "Agentic tool loop on Perplexity: it reads and edits files and runs commands until done.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
+
+bool const registered_ai_lms_loop = prompt::register_sink(
+    "ai.lms.loop", "Agentic tool loop on a local LM Studio model: it reads and edits files and runs commands.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
+
+bool const registered_ai_openai_loop = prompt::register_sink(
+    "ai.openai.loop", "Agentic tool loop on the OpenAI API: it reads and edits files and runs commands until done.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
+
+bool const registered_ai_openrouter_loop = prompt::register_sink(
+    "ai.openrouter.loop", "Agentic tool loop on OpenRouter: it reads and edits files and runs commands until done.",
+    &execute_ai_loop, &render_help_ai_loop, &complete_ai_loop);
 
 } // namespace

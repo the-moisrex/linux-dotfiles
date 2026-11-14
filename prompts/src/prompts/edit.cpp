@@ -3,6 +3,7 @@
 #include "../sdk/embed.hpp"
 #include "../sdk/errors.hpp"
 #include "../sdk/prompt_registry.hpp"
+#include "../sdk/schema.hpp"
 #include "../sdk/signals.hpp"
 
 #include <algorithm>
@@ -1226,10 +1227,26 @@ Options:
 )EOF" << file_options_help("the scan region (--head limits how many lines are searched)");
 }
 
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization) — a file-local constant, built once at startup.
+schema::tool const k_edit_tool = schema::make_tool(
+    "edit", "Find exact text in a file and replace it; the old text must appear exactly once unless `all` is set.",
+    {
+        schema::str_flag("old", "The exact text to find (must not be empty).", "TEXT"),
+        schema::str_flag("new", "The replacement text.", "TEXT"),
+        schema::str_flag("old-file", "Read the old text from this file instead of `old`.", "PATH"),
+        schema::str_flag("new-file", "Read the replacement text from this file instead of `new`.", "PATH"),
+        schema::bool_flag("all", "Replace every occurrence, not just a unique one."),
+        schema::bool_flag("diff", "Also print a unified diff of the change."),
+        schema::bool_flag("dry-run", "Scan and report, but do not write the file."),
+        schema::int_flag("head", "Only search the first N lines."),
+    },
+    {schema::argument("path", "The file to edit.", true)});
+
 bool const registered =
     prompt::register_prompt("edit",
                             "Find exact text in a file and replace it; --old/--new or --old-file/--new-file, "
                             "--all for every occurrence, --diff to show the change.",
-                            &execute_edit, &render_help_edit);
+                            &execute_edit, &render_help_edit, nullptr, prompt::chain_role::normal, true, nullptr,
+                            nullptr, false, true, &k_edit_tool);
 
 } // namespace prompt::prompts

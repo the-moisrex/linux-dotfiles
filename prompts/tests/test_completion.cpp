@@ -4,6 +4,7 @@
 // candidates, and the line mode classifies the position itself. These tests
 // exercise the helpers directly and check the end-to-end wiring through the
 // registry (which prompts registered a callback, and what their help yields).
+#include "../src/ai/models.hpp"
 #include "../src/sdk/completion.hpp"
 #include "../src/sdk/line_completion.hpp"
 #include "../src/sdk/prompt_file.hpp"
@@ -383,6 +384,84 @@ void test_complete_line_functions(temp_tree const& tree) {
     check(global.contains(".globfn\tfunction(who)"), "func: a global funcs definition is offered with its signature");
 }
 
+// The model catalog: one table behind every provider's `--list` and the `-m`
+// completion, so a model added there is immediately offered everywhere.
+void test_ai_model_catalog() {
+    using namespace prompt::ai;
+    for (char const* provider :
+         {"chatgpt", "claude", "dseek", "gap", "gemini", "grok", "kimi", "perplexity", "lms", "openai", "openrouter"}) {
+        check(models::find(provider) != nullptr, "catalog: every provider has an entry");
+    }
+    check(models::find("deepseek") == models::find("dseek"), "catalog: a provider alias resolves");
+    check(models::find("nope") == nullptr, "catalog: an unknown provider has no entry");
+
+    // The default model is one of the offered ones (except the discovered API
+    // providers, whose lists are empty).
+    for (auto const& entry : models::all()) {
+        if (entry.models.empty()) continue;
+        bool found = false;
+        for (auto const& model : entry.models) found = found || model == entry.default_model;
+        check(found, "catalog: the default model is in its own list");
+    }
+
+    check(models::list("gap").size() == 16, "catalog: GapGPT lists every model");
+    check(models::list("dseek").size() == 2, "catalog: DeepSeek lists both models");
+    check(models::list("nope").empty(), "catalog: an unknown provider lists nothing");
+
+    // Aliases map a friendly label to the site's id; an empty target means the
+    // site default (Claude's `auto`).
+    check(models::resolve_alias("gap", "gap") == "A-GAP", "catalog: GapGPT alias");
+    check(models::resolve_alias("perplexity", "sonnet") == "claude50sonnet", "catalog: Perplexity alias");
+    check(models::resolve_alias("gemini", "pro") == "gemini-pro", "catalog: Gemini alias");
+    auto const claude_auto = models::resolve_alias("claude", "auto");
+    check(claude_auto.has_value() && claude_auto->empty(), "catalog: Claude auto means the site default");
+    check(!models::resolve_alias("gap", "not-a-model").has_value(), "catalog: an unknown alias is nullopt");
+}
+
+// Every AI sink completes its own provider's models after `-m`/`--model`, and
+// `.ai.debate`/`.ai.reply` reach the same catalog.
+void test_ai_model_completion() {
+    for (char const* name : {"ai.chatgpt", "ai.claude", "ai.dseek", "ai.gap", "ai.gemini", "ai.grok", "ai.kimi",
+                             "ai.perplexity", "ai.lms", "ai.openai", "ai.openrouter"}) {
+        auto const* desc = find_prompt(name);
+        check(desc != nullptr, "ai completion: the sink is registered");
+        if (desc != nullptr) check(desc->complete_fn != nullptr, "ai completion: the sink registered a complete_fn");
+    }
+
+    auto complete = [](char const* name, std::string_view prefix, std::vector<std::string_view> const& prior) {
+        auto const* desc = find_prompt(name);
+        if (desc == nullptr || desc->complete_fn == nullptr) return std::string{};
+        return render([&](std::ostream& os) { desc->complete_fn(request(prefix, prior), os); });
+    };
+
+    std::vector<std::string_view> const after_model{"-m"};
+    std::string gap = complete("ai.gap", "", after_model);
+    check(has_candidate(gap, "A-GAP"), "ai completion: GapGPT offers its default model");
+    check(has_line(gap, "A-GPT4O"), "ai completion: GapGPT offers every model");
+    check(gap.contains("A-GAP\tdefault model"), "ai completion: the default model is marked");
+
+    std::string dseek = complete("ai.dseek", "", after_model);
+    check(has_candidate(dseek, "deepseek_reasoner"), "ai completion: DeepSeek offers its models");
+    check(has_line(dseek, "deepseek_chat"), "ai completion: DeepSeek offers both models");
+
+    std::string equals = complete("ai.gap", "--model=A-", {});
+    check(has_candidate(equals, "--model=A-GAP"), "ai completion: the --model= form completes");
+
+    // A non-model position keeps the sink's other candidates (here: none, the
+    // sink has no positional operands).
+    check(complete("ai.gap", "", {}).empty(), "ai completion: a bare argument offers no models");
+
+    // `.ai.debate -m PROVIDER=` completes that provider's models.
+    std::string debate = complete("ai.debate", "gap=", after_model);
+    check(has_candidate(debate, "gap=A-GAP"), "ai completion: debate completes a provider's models");
+    check(has_line(debate, "gap=A-GPT4O"), "ai completion: debate lists every model of the provider");
+
+    // `.ai.reply` resolves the provider from `--provider`/a positional argument.
+    std::vector<std::string_view> const reply{"--provider", "gap", "-m"};
+    check(has_candidate(complete("ai.reply", "", reply), "A-GAP"), "ai completion: reply completes the named provider");
+    check(complete("ai.reply", "", after_model).empty(), "ai completion: reply without a provider offers no models");
+}
+
 } // namespace
 
 int main() {
@@ -393,6 +472,8 @@ int main() {
     test_registry_wiring();
     test_prompt_names();
     test_shared_prompt_candidates();
+    test_ai_model_catalog();
+    test_ai_model_completion();
     temp_tree const tree{"prompt-completion-test"};
     test_prompt_file_candidates(tree);
     test_complete_line_positions();

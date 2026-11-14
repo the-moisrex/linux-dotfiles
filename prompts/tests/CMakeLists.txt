@@ -16,6 +16,13 @@ target_link_libraries(test_ai_pow PRIVATE prompt_lib)
 target_include_directories(test_ai_pow PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME ai_pow COMMAND test_ai_pow)
 
+# The provider-independent agentic loop behind `.ai.loop`: turn order, the
+# tool feedback prompt, exhaustion, failure and result truncation.
+add_executable(test_agent_loop test_agent_loop.cpp)
+target_link_libraries(test_agent_loop PRIVATE prompt_lib)
+target_include_directories(test_agent_loop PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME agent_loop COMMAND test_agent_loop)
+
 add_executable(test_chaining test_chaining.cpp)
 target_link_libraries(test_chaining PRIVATE prompt_lib)
 target_include_directories(test_chaining PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -114,6 +121,13 @@ set_tests_properties(tools_category PROPERTIES PASS_REGULAR_EXPRESSION "tse\\.in
 
 add_test(NAME tools_chat COMMAND $<TARGET_FILE:prompt> tools --for chat --category core)
 set_tests_properties(tools_chat PROPERTIES PASS_REGULAR_EXPRESSION "\"x-positional\"")
+
+# `.tools --only`/`--exclude` narrow the catalog the agent loop advertises.
+add_test(NAME tools_only COMMAND $<TARGET_FILE:prompt> tools --names --only read,edit)
+set_tests_properties(tools_only PROPERTIES PASS_REGULAR_EXPRESSION "edit" FAIL_REGULAR_EXPRESSION "glob")
+
+add_test(NAME tools_exclude
+    COMMAND sh -c "$<TARGET_FILE:prompt> tools --names --exclude edit | grep -qx read && ! $<TARGET_FILE:prompt> tools --names --exclude edit | grep -qx edit")
 
 # `.tools.run` executes a call from the context; `--print` previews it.
 add_test(NAME tools_run_print
@@ -244,6 +258,21 @@ set_tests_properties(ai_help_tty PROPERTIES PASS_REGULAR_EXPRESSION "--tty")
 
 add_test(NAME ai_print_prompt COMMAND $<TARGET_FILE:prompt> .note hello .ai.dseek --print-prompt)
 set_tests_properties(ai_print_prompt PROPERTIES PASS_REGULAR_EXPRESSION "hello")
+
+# `.ai.loop`: the agentic tool loop. --print-prompt is the offline dry run.
+add_test(NAME ai_loop_help COMMAND $<TARGET_FILE:prompt> .ai.gap.loop --help)
+set_tests_properties(ai_loop_help PROPERTIES PASS_REGULAR_EXPRESSION "--max-turns")
+
+add_test(NAME ai_loop_print_prompt COMMAND $<TARGET_FILE:prompt> .note hello .ai.gap.loop --print-prompt)
+set_tests_properties(ai_loop_print_prompt PROPERTIES PASS_REGULAR_EXPRESSION "# Task")
+
+add_test(NAME ai_loop_complete COMMAND $<TARGET_FILE:prompt> .ai.loop --complete "")
+set_tests_properties(ai_loop_complete PROPERTIES PASS_REGULAR_EXPRESSION "openrouter")
+
+# `.write --content` writes exactly the given text, which is how a tool call
+# writes a file (the child prompt starts with an empty context).
+add_test(NAME write_content
+    COMMAND sh -c "f=$(mktemp); $<TARGET_FILE:prompt> .write --content hello \"$f\" >/dev/null 2>&1; test \"$(cat $f)\" = hello; rm -f $f")
 
 add_test(NAME ai_head COMMAND $<TARGET_FILE:prompt> .note one .note two .ai.dseek --print-prompt --head 1)
 set_tests_properties(ai_head PROPERTIES PASS_REGULAR_EXPRESSION "one" FAIL_REGULAR_EXPRESSION "two")

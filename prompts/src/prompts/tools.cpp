@@ -27,6 +27,10 @@ struct tools_options {
     bool compact = false;
     bool all_categories = true;
     std::vector<prompt_category> categories;
+    // Prompt names to keep (empty = every name) and to drop. The agentic loop
+    // uses these to hand the model a short, task-specific tool list.
+    std::vector<std::string> only;
+    std::vector<std::string> exclude;
 };
 
 std::optional<prompt_category> parse_category(std::string_view name) {
@@ -55,6 +59,17 @@ void add_categories(tools_options& opts, std::string_view list) {
         auto const category = parse_category(part);
         if (!category.has_value()) throw usage_error{"tools: unknown category '" + std::string(part) + "'\n"};
         opts.categories.push_back(*category);
+        if (end == std::string_view::npos) break;
+        begin = end + 1;
+    }
+}
+
+void add_names(std::vector<std::string>& into, std::string_view list) {
+    std::size_t begin = 0;
+    while (begin <= list.size()) {
+        auto const end = list.find(',', begin);
+        auto const part = list.substr(begin, end == std::string_view::npos ? std::string_view::npos : end - begin);
+        if (!part.empty()) into.emplace_back(part);
         if (end == std::string_view::npos) break;
         begin = end + 1;
     }
@@ -115,6 +130,16 @@ tools_options parse_args(view const& v) {
             add_categories(opts, v.args[i]);
         } else if (arg.starts_with("--category=")) {
             add_categories(opts, arg.substr(std::string_view{"--category="}.size()));
+        } else if (arg == "--only") {
+            if (++i >= v.args.size()) throw usage_error{"tools: --only needs a name\n"};
+            add_names(opts.only, v.args[i]);
+        } else if (arg.starts_with("--only=")) {
+            add_names(opts.only, arg.substr(std::string_view{"--only="}.size()));
+        } else if (arg == "--exclude") {
+            if (++i >= v.args.size()) throw usage_error{"tools: --exclude needs a name\n"};
+            add_names(opts.exclude, v.args[i]);
+        } else if (arg.starts_with("--exclude=")) {
+            add_names(opts.exclude, arg.substr(std::string_view{"--exclude="}.size()));
         } else {
             throw usage_error{"tools: unknown option " + std::string(arg)};
         }
@@ -125,7 +150,13 @@ tools_options parse_args(view const& v) {
     return opts;
 }
 
+bool names_contain(std::vector<std::string> const& names, std::string_view wanted) {
+    return std::ranges::any_of(names, [wanted](std::string const& name) { return name == wanted; });
+}
+
 bool selected(tools_options const& opts, prompt_descriptor const& desc) {
+    if (!opts.only.empty() && !names_contain(opts.only, desc.name)) return false;
+    if (names_contain(opts.exclude, desc.name)) return false;
     if (opts.all_categories) return true;
     return std::ranges::find(opts.categories, desc.category) != opts.categories.end();
 }
@@ -224,7 +255,8 @@ static void execute_tools(view const& v, result& r) {
 }
 
 static void render_help_tools(std::ostream& os) {
-    os << R"EOF(Usage: prompt tools [--category NAME[,NAME...]] [--compact]
+    os << R"EOF(Usage: prompt tools [--category NAME[,NAME...]] [--only NAME[,NAME...]]
+                    [--exclude NAME[,NAME...]] [--compact]
                     [--for human|chat] [--format markdown|json|names]
 
 Describe the prompt catalog as tool schemas, the way opencode describes its
@@ -239,6 +271,8 @@ agentic chain reads before composing a `prompt ...` command or a JSON tool call.
 Options:
   --category NAME[,NAME...]  Only these categories (default: all). Names: core,
                              ai, history, catalog, code, git, tse, other.
+  --only NAME[,NAME...]      Only these prompt names (default: all)
+  --exclude NAME[,NAME...]   Drop these prompt names
   --compact                  One line per prompt: name [category] summary
   --for human                Descriptions only (default)
   --for chat                 Callable tools plus the JSON calling protocol

@@ -2,6 +2,7 @@
 #include "../../core/process.hpp"
 #include "../diagnostics.hpp"
 #include "../http.hpp"
+#include "../models.hpp"
 #include "../state.hpp"
 #include "openai_compat.hpp"
 #include "registry.hpp"
@@ -84,8 +85,8 @@ class lms_provider : public openai_compat {
               .label = "LM Studio",
               .origin = "http://localhost:1234",
               .session_target = "",
-              .default_model = "",
-              .models = {},
+              .default_model = std::string(models::default_model("lms")),
+              .models = models::list("lms"),
               .inline_limit = 16UL * 1024UL * 1024UL,
               .needs_session = false,
               .api = true,

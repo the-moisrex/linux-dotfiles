@@ -1,6 +1,7 @@
 #include "../diagnostics.hpp"
 #include "../files.hpp"
 #include "../http.hpp"
+#include "../models.hpp"
 #include "../pow.hpp"
 #include "../uuid.hpp"
 #include "provider.hpp"
@@ -283,8 +284,8 @@ class deepseek_provider : public provider {
               .label = "DeepSeek",
               .origin = "https://chat.deepseek.com",
               .session_target = "chat.deepseek.com",
-              .default_model = "deepseek_reasoner",
-              .models = {"deepseek_reasoner", "deepseek_chat"},
+              .default_model = std::string(models::default_model("dseek")),
+              .models = models::list("dseek"),
               .inline_limit = 256UL * 1024UL,
               .needs_session = true,
               .api = false,

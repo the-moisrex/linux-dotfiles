@@ -1,6 +1,7 @@
 #include "../diagnostics.hpp"
 #include "../files.hpp"
 #include "../http.hpp"
+#include "../models.hpp"
 #include "provider.hpp"
 #include "registry.hpp"
 #include <cstdint>
@@ -168,8 +169,8 @@ class kimi_provider : public provider {
               .label = "Kimi",
               .origin = "https://www.kimi.ai",
               .session_target = "www.kimi.ai",
-              .default_model = "kimi",
-              .models = {"kimi"},
+              .default_model = std::string(models::default_model("kimi")),
+              .models = models::list("kimi"),
               .inline_limit = 256UL * 1024UL,
               .needs_session = true,
               .api = false,

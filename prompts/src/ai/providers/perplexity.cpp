@@ -1,6 +1,7 @@
 #include "../diagnostics.hpp"
 #include "../files.hpp"
 #include "../http.hpp"
+#include "../models.hpp"
 #include "../sse.hpp"
 #include "../uuid.hpp"
 #include "provider.hpp"
@@ -102,41 +103,7 @@ std::string timezone_name() {
 
 // Friendly names accepted by --model; the site's own ids also work.
 std::string model_alias(std::string const& requested) {
-    static std::array<std::pair<std::string_view, std::string_view>, 28> const aliases{
-        {
-            {"auto", "pplx_pro"},
-            {"best", "pplx_pro"},
-            {"sonar", "turbo"},
-            {"sonar-pro", "experimental"},
-            {"experimental", "experimental"},
-            {"gpt-5", "gpt56_terra"},
-            {"gpt-5-thinking", "gpt56_terra_thinking"},
-            {"gpt-5-sol", "gpt56_sol"},
-            {"gpt-5-sol-thinking", "gpt56_sol_thinking"},
-            {"gemini", "gemini37flash"},
-            {"gemini-thinking", "gemini37flashthinking"},
-            {"sonnet", "claude50sonnet"},
-            {"sonnet-thinking", "claude50sonnetthinking"},
-            {"opus", "claude50opus"},
-            {"opus-thinking", "claude50opusthinking"},
-            {"grok", "grok46low"},
-            {"grok-thinking", "grok46medium"},
-            {"kimi", "kimik3thinking"},
-            {"glm", "glm_5_2"},
-            {"nemotron", "nv_nemotron_3_ultra"},
-            {"deep-research", "pplx_alpha"},
-            {"research", "pplx_alpha"},
-            {"council", "pplx_agentic_research"},
-            {"agentic-research", "pplx_agentic_research"},
-            {"turbo", "turbo"},
-            {"pplx_pro", "pplx_pro"},
-            {"pplx_alpha", "pplx_alpha"},
-            {"pplx_agentic_research", "pplx_agentic_research"},
-        },
-    };
-    for (auto const& [name, value] : aliases) {
-        if (requested == name) return std::string(value);
-    }
+    if (auto const alias = models::resolve_alias("perplexity", requested)) return std::string(*alias);
     return requested;
 }
 
@@ -585,28 +552,8 @@ class perplexity_provider : public provider {
               .label = "Perplexity",
               .origin = "https://www.perplexity.ai",
               .session_target = "www.perplexity.ai",
-              .default_model = "auto",
-              .models =
-                  {
-                      "auto",
-                      "sonar",
-                      "sonar-pro",
-                      "gpt-5",
-                      "gpt-5-thinking",
-                      "gemini",
-                      "gemini-thinking",
-                      "sonnet",
-                      "sonnet-thinking",
-                      "opus",
-                      "opus-thinking",
-                      "grok",
-                      "grok-thinking",
-                      "kimi",
-                      "glm",
-                      "nemotron",
-                      "deep-research",
-                      "council",
-                  },
+              .default_model = std::string(models::default_model("perplexity")),
+              .models = models::list("perplexity"),
               .inline_limit = 256UL * 1024UL,
               .needs_session = true,
               .api = false,

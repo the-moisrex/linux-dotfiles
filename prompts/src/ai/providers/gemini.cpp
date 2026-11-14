@@ -1,6 +1,7 @@
 #include "../diagnostics.hpp"
 #include "../files.hpp"
 #include "../http.hpp"
+#include "../models.hpp"
 #include "../uuid.hpp"
 #include "provider.hpp"
 #include "registry.hpp"
@@ -364,20 +365,7 @@ struct model_spec {
 };
 
 std::optional<std::string> model_alias(std::string const& requested) {
-    static std::array<std::pair<std::string_view, std::string_view>, 7> const aliases{
-        {
-            {"auto", "auto"},
-            {"default", "auto"},
-            {"gemini", "gemini-pro"},
-            {"pro", "gemini-pro"},
-            {"flash", "gemini-flash"},
-            {"lite", "gemini-flash-lite"},
-            {"flash-lite", "gemini-flash-lite"},
-        },
-    };
-    for (auto const& [name, value] : aliases) {
-        if (requested == name) return std::string(value);
-    }
+    if (auto const alias = models::resolve_alias("gemini", requested)) return std::string(*alias);
     return std::nullopt;
 }
 
@@ -466,8 +454,8 @@ class gemini_provider : public provider {
               .label = "Gemini",
               .origin = "https://gemini.google.com",
               .session_target = "gemini.google.com",
-              .default_model = "auto",
-              .models = {"auto", "gemini-pro", "gemini-flash", "gemini-flash-lite"},
+              .default_model = std::string(models::default_model("gemini")),
+              .models = models::list("gemini"),
               .inline_limit = 256UL * 1024UL,
               .needs_session = true,
               .api = false,

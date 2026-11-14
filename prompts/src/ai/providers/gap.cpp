@@ -1,6 +1,7 @@
 #include "../diagnostics.hpp"
 #include "../files.hpp"
 #include "../http.hpp"
+#include "../models.hpp"
 #include "../uuid.hpp"
 #include "../ws.hpp"
 #include "provider.hpp"
@@ -167,30 +168,6 @@ std::string text_of(json const& value, std::string_view key) {
 
 //: Friendly labels accepted by `--model` (the site's own ids are also accepted).
 std::string alias_model(std::string const& requested) {
-    static std::map<std::string_view, std::string_view> const aliases{
-        {"gap", "A-GAP"},
-        {"gpt-6-astra", "A-GPT-6-ASTRA"},
-        {"gpt6", "A-GPT-6-ASTRA"},
-        {"gpt-4o", "A-GPT4O"},
-        {"gpt-4o-mini", "A-GPT4O-MINI"},
-        {"gpt-4.1", "A-GPT-4.1"},
-        {"gpt-5", "A-GPT-5"},
-        {"o1", "A-O1"},
-        {"o4-mini", "A-O4-MINI"},
-        {"gemini", "A-GEMINI"},
-        {"gemini-pro", "A-GEMINI-3-PRO"},
-        {"claude", "A-CLAUDE"},
-        {"sonnet", "A-SONNET"},
-        {"opus", "A-OPUS"},
-        {"deepseek", "A-DEEPSEEK"},
-        {"deepseek-r1", "A-DEEPSEEK-R1"},
-        {"deepseek-v3", "A-DEEPSEEK-V3"},
-        {"grok", "A-GROK"},
-        {"grok-3", "A-GROK-3"},
-        {"grok-4", "A-GROK-4"},
-        {"kimi", "A-KIMI"},
-        {"kimi3", "A-KIMI-K3"},
-    };
     std::string key = trim(requested);
     std::string upper = key;
     std::transform(upper.begin(), upper.end(), upper.begin(),
@@ -198,8 +175,8 @@ std::string alias_model(std::string const& requested) {
     if (upper.starts_with("A-")) return upper;
     std::string slug = lower(key);
     std::replace(slug.begin(), slug.end(), ' ', '-');
-    auto const it = aliases.find(slug);
-    return it == aliases.end() ? key : std::string(it->second);
+    if (auto const alias = models::resolve_alias("gap", slug)) return std::string(*alias);
+    return key;
 }
 
 class gap_provider : public provider {
@@ -210,26 +187,8 @@ class gap_provider : public provider {
               .label = "GapGPT",
               .origin = "https://gapgpt.app",
               .session_target = "gapgpt.app",
-              .default_model = "A-GAP",
-              .models =
-                  {
-                      "A-GAP",
-                      "A-GPT-6-ASTRA",
-                      "A-GPT-5.5",
-                      "A-GPT4O",
-                      "A-GPT4O-MINI",
-                      "A-GPT-4.1",
-                      "A-O1",
-                      "A-O4-MINI",
-                      "A-GEMINI-3-PRO",
-                      "A-CLAUDE",
-                      "A-SONNET-4.6",
-                      "A-OPUS-4.5",
-                      "A-DEEPSEEK-PRO",
-                      "A-DEEPSEEK-R1",
-                      "A-GROK-4",
-                      "A-KIMI-K3",
-                  },
+              .default_model = std::string(models::default_model("gap")),
+              .models = models::list("gap"),
               .inline_limit = 24UL * 1024UL,
               .needs_session = true,
               .api = false,
@@ -521,7 +480,7 @@ class gap_conversation : public conversation {
 
     [[nodiscard]] json action(std::string const& text, std::vector<std::string> const& file_tokens) const {
         json mode_extra = json::object();
-        if (model_ == "A-GAP") {
+        if (model_ == owner_.info().default_model) {
             mode_extra = json{
                 {"model_mode", "auto"},
                 {"model_routing_preference", "auto"},

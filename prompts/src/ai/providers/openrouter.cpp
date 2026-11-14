@@ -1,3 +1,4 @@
+#include "../models.hpp"
 #include "openai_compat.hpp"
 #include "registry.hpp"
 #include <cstdlib>
@@ -15,8 +16,8 @@ class openrouter_provider : public openai_compat {
               .label = "OpenRouter",
               .origin = "https://openrouter.ai",
               .session_target = "",
-              .default_model = "openrouter/auto-code",
-              .models = {},
+              .default_model = std::string(models::default_model("openrouter")),
+              .models = models::list("openrouter"),
               .inline_limit = 16UL * 1024UL * 1024UL,
               .needs_session = false,
               .api = true,

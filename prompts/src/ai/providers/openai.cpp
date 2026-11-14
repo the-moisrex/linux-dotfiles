@@ -1,4 +1,5 @@
 #include "../keys.hpp"
+#include "../models.hpp"
 #include "openai_compat.hpp"
 #include "registry.hpp"
 #include <string>
@@ -15,8 +16,8 @@ class openai_provider : public openai_compat {
               .label = "OpenAI",
               .origin = "https://api.openai.com",
               .session_target = "",
-              .default_model = "",
-              .models = {},
+              .default_model = std::string(models::default_model("openai")),
+              .models = models::list("openai"),
               .inline_limit = 16UL * 1024UL * 1024UL,
               .needs_session = false,
               .api = true,

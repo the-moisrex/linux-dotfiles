@@ -1,6 +1,7 @@
 #include "../diagnostics.hpp"
 #include "../files.hpp"
 #include "../http.hpp"
+#include "../models.hpp"
 #include "../uuid.hpp"
 #include "../ws.hpp"
 #include "provider.hpp"
@@ -160,8 +161,8 @@ class grok_provider : public provider {
               .label = "Grok",
               .origin = "https://grok.com",
               .session_target = "grok.com",
-              .default_model = "fast",
-              .models = {"fast", "expert", "grok-4", "grok-3", "grok-3-mini", "grok-3-thinking"},
+              .default_model = std::string(models::default_model("grok")),
+              .models = models::list("grok"),
               .inline_limit = 64UL * 1024UL,
               .needs_session = true,
               .api = false,

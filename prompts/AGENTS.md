@@ -384,7 +384,13 @@ stem)`), which the dispatcher carries through parallel children to later
   inline attachments instead of a browser session and `--prompt-file` — while
   the sink plumbing is untouched. `--list`/`--models` (and `--list --json`/
   `--list --all`) are handled by the in-process engine for the endpoint's model
-  catalogue.
+  catalogue. **Every model list and friendly-name alias lives in one file,
+  `src/ai/models.{hpp,cpp}`**; each provider's `provider_info` reads it, so
+  adding/removing a model is a one-line edit there and both `--list` and the
+  `-m`/`--model` completion (one `complete_ai_<provider>` wrapper per sink,
+  `--model=` included) pick it up. The API providers (`lms`, `openai`,
+  `openrouter`) have empty static lists because they discover their models from
+  the endpoint.
   `.ai.debate` is a thin wrapper
   over `bin/ai.debate` (the providers passed as leading arguments, API ones
   included); the
@@ -394,7 +400,8 @@ stem)`), which the dispatcher carries through parallel children to later
   are forwarded too; the panel state is stored by `prompts/src/ai/state.cpp`
   under `$XDG_STATE_HOME/ai/debate-<providers>.json`. Its completion
   callback (`complete_ai_debate`) offers the provider names (aliases included),
-  and `PROVIDER=` after `-m`/`--model`.
+  `PROVIDER=` after `-m`/`--model`, and that provider's models once the
+  `PROVIDER=` half is typed (`gap=A-…`).
   `.ai.reply` (`execute_ai_reply`) continues the chat this terminal talked to
   last: it resolves a provider (explicit `PROVIDER`/`--provider`, else the
   `keys::ai_provider` fact an earlier AI sink in the same chain published, else
@@ -402,7 +409,9 @@ stem)`), which the dispatcher carries through parallel children to later
   `-c`/`--reply` state flags itself. `--any` continues the globally newest chat
   instead of this terminal's. Every AI sink publishes `keys::ai_provider` and
   `keys::ai_answer`, so a chained `.ai.reply` drops the answer it would
-  otherwise re-send and keeps only the newly appended text. The state layout
+  otherwise re-send and keeps only the newly appended text. `.ai.loop` and its
+  eleven `.ai.<provider>.loop` aliases reuse the same session setup and run
+  many turns on one conversation (see "Agentic loop" below). The state layout
   lives in `prompts/src/ai/state.cpp`: the plain `ai/<provider>.json` (for `-c`) is
   mirrored per terminal under `ai/terminals/<scope>/<provider>.json` with a
   `last` marker (and a global `ai/last`); `<scope>` is
@@ -975,7 +984,7 @@ by the trailing defaulted argument of `register_prompt`/`register_sink`.
   completion callback — flags from every parameter plus an `enum_flag`'s values
   (used by `.glob`/`.grep`, whose `complete_fn` is a thin
   `schema::complete(*find_prompt(name)->input, req, os)`).
-- **`.tools [--category …] [--compact] [--for human|chat] [--format markdown|json|names]`**
+- **`.tools [--category …] [--only NAME,…] [--exclude NAME,…] [--compact] [--for human|chat] [--format markdown|json|names]`**
   (`src/prompts/tools.cpp`) is the catalog face: it walks `get_all_prompts()`,
   keeps each prompt's declared schema or derives one with `from_help`, filters
   by `prompt_category` (derived from the name by `category_for`; `core`, `ai`,
@@ -986,7 +995,8 @@ by the trailing defaulted argument of `register_prompt`/`register_sink`.
   plus the JSON catalog of the **callable** tools only (those with a declared
   schema), and the protocol tells the model to batch every independent call into
   one answer (one block per call) so a chat turn does not cost a round trip per
-  call.
+  call. `--only`/`--exclude` narrow the catalog by prompt name (the agent loop
+  uses them to advertise a short, task-specific list).
 - **`.tools.run`** (`src/prompts/tools_run.cpp`) is the sink that closes the
   loop. It extracts the calls from the accumulated context with
   `tool_call::extract` (a fenced ```json block, a bare JSON document, or a
@@ -997,7 +1007,10 @@ by the trailing defaulted argument of `register_prompt`/`register_sink`.
   whatever `--on-call-error` says), runs it in-process with `run_sub_prompt`
   and appends a `### Tool: <name>` block (`tool_call::format_result`) to the
   context. Every call in the answer runs, in order, so batching several calls
-  costs one turn. `extract` also accepts the envelope shapes models actually
+  costs one turn. The execution itself lives in `sdk/tool_exec.*`
+  (`tool_exec::run`), which `.tools.run` and the `.ai.loop` agent loop share, so
+  the two can never disagree about what a call is or how it runs. `extract` also
+  accepts the envelope shapes models actually
   emit: parameters under `input`, `arguments` or `parameters`, a JSON string
   holding the object, or flat beside `tool` (the transcript's
   `{"tool": "cli", "command": …}`). `--print` previews the resolved commands,
@@ -1018,13 +1031,17 @@ by the trailing defaulted argument of `register_prompt`/`register_sink`.
   `--head N`), `prompt grep` (`src/prompts/grep.cpp`) searches file contents
   (`rg -n` with `--include`/`-i`/`--max`, `grep -rnI` fallback; `PATTERN [PATH]`,
   `--head N`), `prompt read` reads a file/directory with numbered lines, and
-  `files`, `cli` and `run` declare their own schemas too. Each derives its
-  `Options:` help and completion from the declaration.
+  `files`, `cli`, `run`, `edit` and `write` declare their own schemas too. Each
+  derives its `Options:` help and completion from the declaration. `edit` takes
+  the `path` operand plus `old`/`new`/`old-file`/`new-file`/`all`/`diff`/
+  `dry-run`/`head`; `write` takes the `file` operand plus `--content TEXT`,
+  which writes exactly that text instead of the chain context — necessary
+  because a tool call runs in a child prompt whose context starts empty.
   Tests: `tests/test_schema.cpp` (factories, renderers, `from_help`, schema
   completion), `tests/test_tool_call.cpp` (`parse`, `extract`, formatting) plus
   the `schema`/`tool_call`/`glob_lists`/`grep_finds`/`tools_names`/`tools_json`/
-  `tools_compact`/`tools_category`/`tools_chat`/`tools_run_print`/
-  `tools_run_call` ctests.
+  `tools_compact`/`tools_category`/`tools_chat`/`tools_only`/`tools_exclude`/
+  `tools_run_print`/`tools_run_call`/`write_content` ctests.
 
 **`.skill.gen`** (`src/prompts/skill_gen.cpp`) builds on the same save-hint
 machinery as `.delegate`: it turns a task (an argument or stdin) into a request
@@ -1034,6 +1051,51 @@ for a `SKILL.md`, appends the loader's format and an output contract, publishes
 `.save` that sees that fact writes `$XDG_DATA_HOME/agents/skills/<stem>/SKILL.md`
 (the `agents` skills layout) instead of the working directory; an explicit
 `FILE`/`DIR` still wins. Flow: `prompt .skill.gen "<task>" .ai.dseek .extract .save`.
+
+## Agentic loop (`.ai.loop`, `.ai.<provider>.loop`)
+
+`.ai.loop` is the sink that turns one AI turn into a whole working session: it
+sends the task, runs the tool calls in the answer, feeds the `### Tool:` results
+back and repeats until the model answers without a call. `.ai.<provider>.loop`
+is the same executor with the provider baked into the prompt name
+(`.ai.gap.loop`, `.ai.dseek.loop`, …); `.ai.loop [PROVIDER]` takes it as a
+leading argument or `--provider`.
+
+- **Three pieces, each independently testable.** `src/ai/agent_loop.{hpp,cpp}`
+  is the pure driver (`run_agent_loop`): everything with a side effect is
+  injected (`turn`, `run_tools`, `status`), so it is unit-tested with no
+  provider (`tests/test_agent_loop.cpp`). `src/ai/sink_session.{hpp,cpp}` is the
+  setup half the plain `.ai.*` sink and the loop share (`prepare_sink`,
+  `open_sink_session`, `make_turn_options`, `save_sink_state`), so provider
+  resolution, `--print-prompt`/`--list`/`--print-session`, session loading,
+  model resolution, resume state and the terminal-scope save cannot drift apart.
+  `src/sdk/tool_exec.{hpp,cpp}` is the execution half `.tools.run` and the loop
+  share (`tool_exec::run`): extract, `to_argv`, policy approval, in-process
+  `run_sub_prompt`, `### Tool:` blocks, the JSON report and the per-turn call
+  cap.
+- **The first message** (`build_agent_message`) carries the agent preamble, the
+  working directory and git root, the `.tools --for chat` catalog (read, grep,
+  glob, files, edit, write, cli, run), the project's `AGENTS.md` (`.agents`,
+  skipped by `--no-agents`) and the chain context under `# Task`. Later turns
+  carry only the tool results, so the conversation stays coherent and the task
+  is not re-sent.
+- **Approval.** Read-only tools (`read`, `grep`, `glob`, `files`) run freely;
+  `edit`, `write`, `cli` and `run` go through `policy::engine` (ask by default,
+  `--yes` turns asks into allows but never overrides a deny). A deny or a
+  cancelled ask always aborts, whatever `--on-error` says.
+- **Budgets.** `--max-turns N` (25), `--max-calls N` per turn (16, excess calls
+  are dropped with a note), `--tool-head N` (400) and `--tool-bytes N` (64 KiB)
+  truncate each result so one big read cannot poison the context. Reaching
+  `--max-turns` while the model is still calling tools is not an error: it is
+  reported on stderr and the last answer is kept.
+- **Output.** Streamed turns are display-only (the engine's styled frames never
+  reach the chain); the final context is the last answer, or the whole loop with
+  `--transcript`. The chat is saved through `save_sink_state`, so a later
+  `.ai.reply` continues it. `--print-prompt` is the offline dry run (it prints
+  the assembled first message before any session is opened).
+- **Tests.** `tests/test_agent_loop.cpp` (turn order, the tool feedback prompt,
+  the no-call stop, exhaustion, failure, truncation) plus the
+  `agent_loop`/`ai_loop_help`/`ai_loop_print_prompt`/`ai_loop_complete` ctests.
 
 ## Output bytes
 
