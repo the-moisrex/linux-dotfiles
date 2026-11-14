@@ -229,7 +229,9 @@ static void execute_tools(view const& v, result& r) {
     if (opts.how == format::json) {
         nlohmann::ordered_json array = nlohmann::ordered_json::array();
         for (auto const* desc : prompts) array.push_back(tool_object(*desc));
-        out += array.dump(2);
+        // The chat catalog is machine-facing: one compact line, no indentation.
+        // A human preview (`prompt tools --format json`) stays pretty-printed.
+        out += array.dump(opts.who == audience::chat ? -1 : 2);
         out += '\n';
     } else if (opts.how == format::names) {
         for (auto const* desc : prompts) {

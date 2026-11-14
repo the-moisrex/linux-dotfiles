@@ -1005,7 +1005,9 @@ by the trailing defaulted argument of `register_prompt`/`register_sink`.
   `name [category] summary` line per prompt (`--compact`), a JSON array
   (`--format json`) or the bare names. `--for chat` emits the calling protocol
   plus the JSON catalog of the **callable** tools only (those with a declared
-  schema), and the protocol tells the model to batch every independent call into
+  schema), dumped on one compact line (no indentation — it is machine-facing;
+  a human `--format json` preview stays pretty-printed), and the protocol tells
+  the model to batch every independent call into
   one answer (one block per call) so a chat turn does not cost a round trip per
   call. `--only`/`--exclude` narrow the catalog by prompt name (the agent loop
   uses them to advertise a short, task-specific list).
