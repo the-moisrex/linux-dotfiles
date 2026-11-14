@@ -330,8 +330,13 @@ std::optional<std::filesystem::path> resolve_input_file(std::string_view name) {
 } // namespace
 
 environment make_environment() {
+    std::error_code ec;
+    auto working_dir = std::filesystem::current_path(ec);
+    if (ec) working_dir.clear();
+
     return environment{
         .git_root = ::prompt::fs::find_git_root().value_or(std::filesystem::path{}),
+        .working_dir = std::move(working_dir),
         .exe_path = ::prompt::fs::self_path().value_or(std::filesystem::path{}),
         .clipboard_content = &clipboard::paste,
         .clipboard_identifier = [] -> std::optional<std::string> {

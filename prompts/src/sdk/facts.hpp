@@ -75,6 +75,12 @@ inline constexpr std::string_view files = "files.emitted";
 inline constexpr std::string_view excluded_files = "files.excluded";
 inline constexpr std::string_view file_root = "files.root";
 
+// The path-alias mapping `.paths.hide` publishes for the rest of the chain: a
+// length-prefixed list of (real root, placeholder) pairs (`sdk/alias.hpp`'s
+// `encode`/`decode`). Every `.ai.*` sink reads it to hide the context it sends
+// and reveal the answer it gets back.
+inline constexpr std::string_view path_alias = "paths.alias";
+
 // The detected project shape, published by `.project` and re-derived on demand
 // by `.compress` through `prompt::project::detect`. `build_dir` is a path, the
 // rest are `prompt::project` enum names.

@@ -373,6 +373,13 @@ stem)`), which the dispatcher carries through parallel children to later
   `result::silent` keeps `--quiet` out of stdout/clipboard while the context is
   still restored. `.stash.list`/`.stash.show`/`.stash.drop` are ordinary
   `record=false` prompts.
+- **Path transforms:** `.paths.hide` and `.paths.reveal`
+  (`src/prompts/paths_alias.cpp`) are silent sinks that rewrite the context in
+  place and emit nothing. `.paths.hide` maps the working directory, the git root
+  and any PATH arguments to stable placeholders and publishes
+  `keys::path_alias`; `.paths.reveal` restores the real paths from that fact.
+  Every `.ai.*` sink reads the fact to hide what it sends and reveal the answer.
+  See "Path aliasing" below.
 - `ai.*` (`src/prompts/ai.cpp`) is the reference family: eight web provider
   registrations plus the `ai.debate` relay, one shared executor,
   `--print-prompt` passed through to `bin/ai`, and `--stdin-only` so positional
@@ -841,6 +848,11 @@ Use these instead of re-open-coding the same loops:
   `program_name`, `static_exec_commands` (the `.exec` programs a `.each` body
   will run, nested bodies included) and `validate_exec_template` (a
   malformed `.exec`, before any child runs).
+- `alias.hpp`: the path-aliasing table behind `.paths.hide`/`.paths.reveal` and
+  the `.ai.loop` workspace — `table` (`add`, `add_hide_only`, `add_path`,
+  `hide`, `reveal`, `show_path`, `describe`), `placeholder_for`,
+  `workspace_header`, `for_environment` and the `keys::path_alias` codec
+  `encode`/`decode`. See "Path aliasing" above.
 - `extract.hpp`: the extractor registry and selector layer shared by the four
   agentic prompts and the CLI — `register_extractor`, `is_extractor_name`/
   `sorted_extractors`, `parse_selection`/`parse_plan`/`format_plan`/`primary`,
@@ -1075,10 +1087,17 @@ leading argument or `--provider`.
   cap.
 - **The first message** (`build_agent_message`) carries the agent preamble, the
   working directory and git root, the `.tools --for chat` catalog (read, grep,
-  glob, files, edit, write, cli, run), the project's `AGENTS.md` (`.agents`,
-  skipped by `--no-agents`) and the chain context under `# Task`. Later turns
-  carry only the tool results, so the conversation stays coherent and the task
-  is not re-sent.
+  glob, files, edit, write, cli, run), the project's `AGENTS.md` (opt-in with
+  `--agents`) and the chain context under `# Task`. Later turns carry only the
+  tool results, so the conversation stays coherent and the task is not re-sent.
+- **Path hiding.** By default the real workspace paths are replaced with a
+  stable placeholder (`sdk/alias.hpp`): the header shows
+  `/prompt-ws-<hash>/…`, the assembled message is hidden, every tool call is
+  revealed before it runs and its `### Tool:` result is hidden again, and the
+  final answer (or transcript) is revealed. `--real-paths` sends the real paths.
+  `--print-prompt` prints the hidden message plus one stderr line mapping the
+  placeholder to the real root. The saved chat keeps the hidden form, and the
+  stable placeholder keeps a later `.ai.reply` coherent.
 - **Approval.** Read-only tools (`read`, `grep`, `glob`, `files`) run freely;
   `edit`, `write`, `cli` and `run` go through `policy::engine` (ask by default,
   `--yes` turns asks into allows but never overrides a deny). A deny or a
@@ -1092,10 +1111,50 @@ leading argument or `--provider`.
   reach the chain); the final context is the last answer, or the whole loop with
   `--transcript`. The chat is saved through `save_sink_state`, so a later
   `.ai.reply` continues it. `--print-prompt` is the offline dry run (it prints
-  the assembled first message before any session is opened).
+  the assembled first message before any session is opened). The mapping is
+  published as `keys::path_alias`, so a later `.ai.reply` hides its instruction
+  and reveals the answer.
 - **Tests.** `tests/test_agent_loop.cpp` (turn order, the tool feedback prompt,
-  the no-call stop, exhaustion, failure, truncation) plus the
-  `agent_loop`/`ai_loop_help`/`ai_loop_print_prompt`/`ai_loop_complete` ctests.
+  the no-call stop, exhaustion, failure, truncation), `tests/test_alias.cpp`
+  (the mapping itself) plus the
+  `agent_loop`/`alias`/`ai_loop_help`/`ai_loop_print_prompt`/`ai_loop_real_paths`/
+  `ai_loop_complete`/`paths_hide`/`paths_reveal` ctests.
+
+## Path aliasing (`sdk/alias.*`, `.paths.hide`, `.paths.reveal`)
+
+The AI-facing path layer: real absolute paths are replaced with a stable,
+non-existent placeholder directory and translated back when the model names a
+file. `src/sdk/alias.{hpp,cpp}` is the reusable mechanism; `.ai.loop` builds a
+table for its workspace, and `.paths.hide` publishes one for every later
+`.ai.*` sink.
+
+- **The placeholder** is `/prompt-ws-<12 hex>` where the hash is FNV-1a over the
+  normalized canonical path (`weakly_canonical`). It is stable per project (a
+  resumed `.ai.reply` chat keeps working) and unique per path; a directory that
+  happens to exist is re-hashed with a counter salt.
+- **The mapping** is root + relative structure: `show_path(/a/b/src/x.cpp)` is
+  `/prompt-ws-<hash>/src/x.cpp`. `hide()` replaces the longest matching form
+  first and only at path-component boundaries (`/a/b` matches `/a/b` and
+  `/a/b/c`, never `/a/bc` or `/a/b.txt`); `reveal()` is the inverse.
+- **Sanitized spellings.** The dispatcher's sanitizer rewrites
+  `$HOME/Projects/x` to `x`, so `for_environment` also registers that form as a
+  hide-only entry. A bare basename only matches when a `/` follows, so prose is
+  never rewritten.
+- **`workspace_header(cwd, git_root, table)`** collapses to one
+  `Working directory (git root): …` line when the two are the same directory.
+- **`keys::path_alias`** carries the table as a length-prefixed list of
+  (real, shown) pairs (`encode`/`decode`), so any path bytes survive.
+- **`.paths.hide [PATH…]`** is a silent sink: it rewrites the context in place
+  (nothing printed or copied), maps the working directory and git root
+  automatically plus any PATH arguments, and publishes the fact.
+  **`.paths.reveal`** is the inverse transform, using the fact an earlier
+  `.paths.hide` published. Every `.ai.*` sink reads the fact: it hides the
+  context it sends and reveals the answer it gets back (`--print-prompt` keeps
+  the hidden form, since that is exactly what would be sent).
+
+Tests: `tests/test_alias.cpp` (boundaries, round-trip, stable/non-existent
+placeholders, the header, the codec, the environment mapping) plus the
+`alias`/`paths_hide`/`paths_reveal` ctests.
 
 ## Output bytes
 

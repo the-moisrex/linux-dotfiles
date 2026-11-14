@@ -7,6 +7,7 @@
 #include "../core/fs.hpp"
 #include "../core/process.hpp"
 #include "../core/strings.hpp"
+#include "../sdk/alias.hpp"
 #include "../sdk/completion.hpp"
 #include "../sdk/embed.hpp"
 #include "../sdk/errors.hpp"
@@ -421,7 +422,8 @@ struct loop_cli {
     bool yes = false;
     bool print_prompt = false;
     bool read_only = false;
-    bool no_agents = false;
+    bool agents = false;
+    bool real_paths = false;
     bool any = false;
     std::string tools;
     std::string provider;
@@ -505,8 +507,10 @@ loop_cli parse_loop_args(view const& v) {
         }
         if (arg == "--read-only") {
             cli.read_only = true;
-        } else if (arg == "--no-agents") {
-            cli.no_agents = true;
+        } else if (arg == "--agents") {
+            cli.agents = true;
+        } else if (arg == "--real-paths") {
+            cli.real_paths = true;
         } else if (arg == "--show-tools") {
             cli.loop.show_tools = true;
         } else if (arg == "--transcript") {
@@ -524,16 +528,13 @@ loop_cli parse_loop_args(view const& v) {
     return cli;
 }
 
-std::string build_agent_message(view const& v, loop_cli const& cli) {
+std::string build_agent_message(view const& v, loop_cli const& cli, alias::table const& aliases) {
     std::string out;
     out += "# Agent\n\n";
     out += "You are an autonomous coding agent working in a terminal. You have tools; use them.\n";
     out += "Work until the task is complete, then answer in plain prose with NO tool block.\n\n";
 
-    std::error_code ec;
-    auto const cwd = std::filesystem::current_path(ec);
-    if (!ec) out += "Working directory: " + cwd.string() + "\n";
-    if (!v.env.git_root.empty()) out += "Git root: " + v.env.git_root.string() + "\n";
+    out += alias::workspace_header(v.env.working_dir, v.env.git_root, aliases);
     out += "\nRules:\n";
     out += "- Read a file before you change it; use `read`, `grep` and `glob` to find things.\n";
     out += "- Use `edit` for a targeted change and `write` to create or replace a whole file.\n";
@@ -552,14 +553,14 @@ std::string build_agent_message(view const& v, loop_cli const& cli) {
     auto const catalog = run_sub_prompt(v, "tools", views_of(catalog_args));
     text::append_block(out, catalog.out);
 
-    if (!cli.no_agents && !v.env.git_root.empty()) {
+    if (cli.agents && !v.env.git_root.empty()) {
         auto const agents = run_sub_prompt(v, "agents", {});
         text::append_block(out, agents.out);
     }
 
     out += "\n# Task\n\n";
     out += v.text;
-    return out;
+    return aliases.hide(out);
 }
 
 void execute_ai_loop(view const& v, result& r) {
@@ -580,9 +581,11 @@ void execute_ai_loop(view const& v, result& r) {
         throw usage_error{"ai.loop: no provider given and no chat found; name one, e.g. `.ai.loop gap`\n"};
     }
 
-    std::string const initial = build_agent_message(v, cli);
+    alias::table const aliases = cli.real_paths ? alias::table{} : alias::for_environment(v.env);
+    std::string const initial = build_agent_message(v, cli, aliases);
     if (cli.print_prompt) {
         r.out = initial;
+        r.err = aliases.describe();
         return;
     }
 
@@ -608,13 +611,13 @@ void execute_ai_loop(view const& v, result& r) {
         auto err = [&v, &r](std::string_view chunk) { write_stderr(v, r, chunk); };
         return ai::run_turn(*session.chat, *session.instance, prompt, turn_options, out, err);
     };
-    io.run_tools = [&v, &cli](std::string_view answer) -> std::optional<std::string> {
+    io.run_tools = [&v, &cli, &aliases](std::string_view answer) -> std::optional<std::string> {
         tool_exec::options exec_options;
         exec_options.yes = cli.yes;
         exec_options.max_calls = cli.loop.max_calls_per_turn;
-        auto const outcome = tool_exec::run(v, answer, exec_options);
+        auto const outcome = tool_exec::run(v, aliases.reveal(answer), exec_options);
         if (outcome.calls.empty()) return std::nullopt;
-        return outcome.blocks;
+        return aliases.hide(outcome.blocks);
     };
     io.status = [&v, &r](std::string_view text) { write_stderr(v, r, text); };
 
@@ -630,8 +633,9 @@ void execute_ai_loop(view const& v, result& r) {
     }
 
     ai::save_sink_state(session);
-    r.out = cli.loop.transcript ? result.transcript : result.answer;
+    r.out = aliases.reveal(cli.loop.transcript ? result.transcript : result.answer);
     r.published.set(keys::ai_provider, provider);
+    if (!aliases.empty()) r.published.set(keys::path_alias, alias::encode(aliases));
     if (!r.out.empty()) r.published.set(keys::ai_answer, r.out);
 }
 
@@ -645,11 +649,13 @@ void render_help_ai_loop(std::ostream& out) {
         << "  prompt .note \"add a --dry-run flag to the save prompt\" .ai.gap.loop\n"
         << "\n"
         << "The first message carries the agent preamble, the `.tools --for chat` catalog\n"
-        << "(read, grep, glob, files, edit, write, cli, run), the project's AGENTS.md and\n"
-        << "the chain context. Each later turn carries only the `### Tool:` results, so the\n"
-        << "conversation stays coherent. The final answer becomes the chain context and\n"
-        << "the clipboard; the streamed turns are display-only. The chat is saved, so a\n"
-        << "later `.ai.reply` continues it.\n"
+        << "(read, grep, glob, files, edit, write, cli, run), the project's AGENTS.md\n"
+        << "(`--agents`) and the chain context. Absolute paths are replaced with a stable\n"
+        << "placeholder workspace (`/prompt-ws-…`) and translated back on every tool call;\n"
+        << "`--real-paths` sends the real ones. Each later turn carries only the\n"
+        << "`### Tool:` results, so the conversation stays coherent. The final answer\n"
+        << "becomes the chain context and the clipboard; the streamed turns are\n"
+        << "display-only. The chat is saved, so a later `.ai.reply` continues it.\n"
         << "\n"
         << "The provider is the one baked into the alias (`.ai.gap.loop`), else a leading\n"
         << "PROVIDER or --provider, else the AI sink earlier in the chain, else the chat\n"
@@ -664,7 +670,8 @@ void render_help_ai_loop(std::ostream& out) {
         << "  --tool-bytes N           Bytes kept per tool result (default 65536)\n"
         << "  --tools NAME[,NAME...]   Only these tools in the catalog\n"
         << "  --read-only              Drop edit/write/cli/run from the catalog\n"
-        << "  --no-agents              Do not embed AGENTS.md and friends\n"
+        << "  --agents                 Embed the project's AGENTS.md and friends\n"
+        << "  --real-paths             Send real absolute paths, not a placeholder workspace\n"
         << "  --show-tools             Print each tool result on stderr\n"
         << "  --transcript             Final context is the whole loop, not the last answer\n"
         << "  --yes                    Turn policy asks into allows (never a deny)\n"
@@ -713,8 +720,22 @@ void complete_ai_loop(prompt::completion_request const& request, std::ostream& o
 
 void execute_ai_argv(view const& v, result& r, std::string_view provider, std::span<std::string_view const> args,
                      std::string_view context) {
+    // A `.paths.hide` earlier in the chain published the mapping: hide what the
+    // model reads, reveal what the user gets back. `--print-prompt` must show
+    // exactly what would be sent, so it keeps the hidden form.
+    alias::table aliases;
+    if (auto const fact = v.prior.get(keys::path_alias)) {
+        if (auto decoded = alias::decode(*fact)) aliases = std::move(*decoded);
+    }
+    bool const inspect = inspect_only(args);
+    std::string const hidden_context = inspect ? std::string(context) : aliases.hide(context);
+
     if (native_ai_provider(provider)) {
-        execute_ai_native(v, r, provider, args, context);
+        execute_ai_native(v, r, provider, args, hidden_context);
+        if (!inspect && !aliases.empty()) {
+            r.out = aliases.reveal(r.out);
+            if (!r.out.empty()) r.published.set(keys::ai_answer, r.out);
+        }
         return;
     }
     std::string const tool_name = "ai." + std::string(provider);
@@ -751,7 +772,7 @@ void execute_ai_argv(view const& v, result& r, std::string_view provider, std::s
         argv.emplace_back(arg);
     }
 
-    auto const result = run_sink_tool(v, r, std::move(argv), std::string(context), std::chrono::milliseconds{0});
+    auto const result = run_sink_tool(v, r, std::move(argv), hidden_context, std::chrono::milliseconds{0});
 
     if (chainable) {
         // The styled stream already reached the terminal; the chain context and
@@ -774,7 +795,9 @@ void execute_ai_argv(view const& v, result& r, std::string_view provider, std::s
 
     if (chainable) {
         // Facts for a later `.ai.reply` in the same chain: which provider just
-        // answered, and the answer it already holds.
+        // answered, and the answer it already holds. The answer is revealed so
+        // it matches the (revealed) chain context `.ai.reply` compares against.
+        if (!aliases.empty()) r.out = aliases.reveal(r.out);
         r.published.set(keys::ai_provider, provider);
         if (!r.out.empty()) r.published.set(keys::ai_answer, r.out);
     }

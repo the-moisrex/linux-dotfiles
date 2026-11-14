@@ -16,6 +16,9 @@ namespace prompt {
 // is, where this executable lives, and the clipboard/file-picker services.
 struct environment {
     std::filesystem::path git_root;
+    // The directory the dispatcher was started in, captured once so every
+    // segment agrees (and so a prompt never has to call current_path()).
+    std::filesystem::path working_dir;
     std::filesystem::path exe_path;
     std::string (*clipboard_content)() = nullptr;
     std::optional<std::string> (*clipboard_identifier)() = nullptr;

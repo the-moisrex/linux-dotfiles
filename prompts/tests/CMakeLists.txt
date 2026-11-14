@@ -63,6 +63,13 @@ target_link_libraries(test_facts PRIVATE prompt_lib)
 target_include_directories(test_facts PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME facts COMMAND test_facts)
 
+# The path-alias mechanism: boundary-aware hide/reveal, stable placeholders, the
+# workspace header, the fact codec and the standard environment mapping.
+add_executable(test_alias test_alias.cpp)
+target_link_libraries(test_alias PRIVATE prompt_lib)
+target_include_directories(test_alias PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME alias COMMAND test_alias)
+
 add_executable(test_compress test_compress.cpp)
 target_link_libraries(test_compress PRIVATE prompt_lib)
 target_include_directories(test_compress PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -261,10 +268,22 @@ set_tests_properties(ai_print_prompt PROPERTIES PASS_REGULAR_EXPRESSION "hello")
 
 # `.ai.loop`: the agentic tool loop. --print-prompt is the offline dry run.
 add_test(NAME ai_loop_help COMMAND $<TARGET_FILE:prompt> .ai.gap.loop --help)
-set_tests_properties(ai_loop_help PROPERTIES PASS_REGULAR_EXPRESSION "--max-turns")
+set_tests_properties(ai_loop_help PROPERTIES PASS_REGULAR_EXPRESSION "--real-paths")
 
 add_test(NAME ai_loop_print_prompt COMMAND $<TARGET_FILE:prompt> .note hello .ai.gap.loop --print-prompt)
-set_tests_properties(ai_loop_print_prompt PROPERTIES PASS_REGULAR_EXPRESSION "# Task")
+set_tests_properties(ai_loop_print_prompt PROPERTIES PASS_REGULAR_EXPRESSION "/prompt-ws-[0-9a-f]+")
+
+# `--real-paths` turns the placeholder workspace off.
+add_test(NAME ai_loop_real_paths COMMAND $<TARGET_FILE:prompt> .note hello .ai.gap.loop --print-prompt --real-paths)
+set_tests_properties(ai_loop_real_paths PROPERTIES PASS_REGULAR_EXPRESSION "Working directory"
+                     FAIL_REGULAR_EXPRESSION "/prompt-ws-")
+
+# `.paths.hide`/`.paths.reveal`: the silent context transform and its inverse.
+add_test(NAME paths_hide
+    COMMAND sh -c "f=$(mktemp); $<TARGET_FILE:prompt> .note 'see /tmp/alias-ctest-root/src/a.cpp' .paths.hide /tmp/alias-ctest-root .save \"$f\" --force >/dev/null 2>&1; grep -q '/prompt-ws-' \"$f\"; rm -f \"$f\"")
+
+add_test(NAME paths_reveal
+    COMMAND sh -c "f=$(mktemp); $<TARGET_FILE:prompt> .note 'see /tmp/alias-ctest-root/src/a.cpp' .paths.hide /tmp/alias-ctest-root .paths.reveal .save \"$f\" --force >/dev/null 2>&1; grep -q '/tmp/alias-ctest-root/src/a.cpp' \"$f\"; rm -f \"$f\"")
 
 add_test(NAME ai_loop_complete COMMAND $<TARGET_FILE:prompt> .ai.loop --complete "")
 set_tests_properties(ai_loop_complete PROPERTIES PASS_REGULAR_EXPRESSION "openrouter")
