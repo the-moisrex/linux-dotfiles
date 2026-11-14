@@ -145,6 +145,13 @@ add_test(NAME tools_run_call
     COMMAND sh -c "printf '```json\\n{\"tool\":\"glob\",\"input\":{\"pattern\":\"*.txt\",\"path\":\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"}}\\n```\\n' | $<TARGET_FILE:prompt> .tools.run --yes")
 set_tests_properties(tools_run_call PROPERTIES PASS_REGULAR_EXPRESSION "### Tool: glob")
 
+# A read-only tool needs no approval even with no terminal: an agent loop can
+# explore freely. `setsid` detaches the controlling tty so the ask path cannot
+# be reached by accident.
+add_test(NAME tools_run_readonly
+    COMMAND sh -c "printf '```json\\n{\"tool\":\"glob\",\"input\":{\"pattern\":\"*.txt\",\"path\":\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"}}\\n```\\n' | setsid $<TARGET_FILE:prompt> .tools.run")
+set_tests_properties(tools_run_readonly PROPERTIES PASS_REGULAR_EXPRESSION "### Tool: glob")
+
 # The flat call shape a model actually emits: parameters beside `tool`.
 add_test(NAME tools_run_flat
     COMMAND sh -c "printf '{\"tool\":\"cli\",\"command\":\"echo flat-ok\"}\\n' | $<TARGET_FILE:prompt> .tools.run --yes")

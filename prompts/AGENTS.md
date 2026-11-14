@@ -1017,7 +1017,9 @@ by the trailing defaulted argument of `register_prompt`/`register_sink`.
   top-level array; only objects with a `tool` key count, so ordinary code
   samples are ignored), resolves each name with `to_argv`
   (`find_prompt` + `schema::parse`), asks `policy::engine::require_chain` for
-  the whole `prompt <name> …` command (a deny or a cancelled ask always aborts,
+  the whole `prompt <name> …` command — except for the read-only tools
+  (`read`, `grep`, `glob`, `files`), which need no approval, so an agent can
+  explore freely (a deny or a cancelled ask always aborts,
   whatever `--on-call-error` says), runs it in-process with `run_sub_prompt`
   and appends a `### Tool: <name>` block (`tool_call::format_result`) to the
   context. Every call in the answer runs, in order, so batching several calls

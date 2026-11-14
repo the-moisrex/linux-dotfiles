@@ -48,6 +48,13 @@ void record(nlohmann::ordered_json& report, tool_call::call const& call, std::st
     });
 }
 
+// Tools that only read the workspace. They need no approval, so an agent loop
+// can explore freely; everything else (edit/write/cli/run) goes through the
+// policy. This is the "read-only tools run freely" rule the loop documents.
+bool is_read_only_tool(std::string_view name) {
+    return name == "read" || name == "grep" || name == "glob" || name == "files";
+}
+
 } // namespace
 
 outcome run(view const& v, std::string_view text, options const& opts) {
@@ -84,8 +91,8 @@ outcome run(view const& v, std::string_view text, options const& opts) {
         std::vector<std::string> chain{call.name};
         chain.insert(chain.end(), argv.begin(), argv.end());
         // A policy deny or a cancelled approval is the user saying no: it always
-        // aborts, whatever --on-call-error says.
-        policy_engine.require_chain(chain);
+        // aborts, whatever --on-call-error says. Read-only tools skip the ask.
+        if (!is_read_only_tool(call.name)) policy_engine.require_chain(chain);
 
         try {
             auto const res = run_sub_prompt(v, call.name, views_of(argv));
