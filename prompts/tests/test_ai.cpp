@@ -8,6 +8,7 @@
 #include "ai/promptfile.hpp"
 #include "ai/providers/openai_compat.hpp"
 #include "ai/providers/registry.hpp"
+#include "ai/render.hpp"
 #include "ai/state.hpp"
 #include <arpa/inet.h>
 #include <atomic>
@@ -283,6 +284,49 @@ void test_http_stub() {
     }
 }
 
+void test_render() {
+    using namespace prompt::ai;
+    {
+        std::string out;
+        std::string err;
+        render_options options;
+        options.force_tty = true;
+        options.color = true;
+        renderer view(
+            options, [&out](std::string_view chunk) { out.append(chunk); },
+            [&err](std::string_view chunk) { err.append(chunk); });
+        view.handle(thinking("pondering"));
+        view.handle(text("**bold** and `code`\n"));
+        view.handle(text("plain\n"));
+        view.finish();
+        check(err.find("pondering") != std::string::npos, "render thinking text");
+        check(err.find("\n\n") != std::string::npos, "render thinking separated from answer");
+        check(out.find("\x1b[1m") != std::string::npos, "render bold");
+        check(out.find("\x1b[36m") != std::string::npos, "render code");
+        check(out.find("\x1b[0m") != std::string::npos, "render reset");
+        check_equal(view.text(), "**bold** and `code`\nplain\n", "render plain answer");
+    }
+    {
+        std::string out;
+        render_options options;
+        options.raw = true;
+        renderer view(options, [&out](std::string_view chunk) { out.append(chunk); }, [](std::string_view) {});
+        view.handle(text("**raw**\n"));
+        view.finish();
+        check_equal(out, "**raw**\n", "render raw passthrough");
+    }
+    {
+        std::string out;
+        render_options options;
+        options.force_tty = true;
+        options.color = false;
+        renderer view(options, [&out](std::string_view chunk) { out.append(chunk); }, [](std::string_view) {});
+        view.handle(text("# Heading\n"));
+        view.finish();
+        check_equal(out, "# Heading\n", "render no color");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -293,6 +337,7 @@ int main() {
     test_keys();
     test_transport_helpers();
     test_registry();
+    test_render();
     test_http_stub();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";

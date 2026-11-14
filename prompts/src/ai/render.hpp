@@ -63,6 +63,10 @@ class renderer {
     bool tty_ = false;
     bool err_tty_ = false;
     bool emitted_thinking_ = false;
+    bool thinking_line_open_ = false;
+    bool thinking_dim_open_ = false;
+    bool emitted_tool_ = false;
+    bool started_answer_ = false;
 };
 
 } // namespace prompt::ai
