@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <curl/curl.h>
 #include <memory>
 #include <mutex>
@@ -17,6 +18,16 @@ std::once_flag g_curl_init;
 
 void ensure_global_init() {
     std::call_once(g_curl_init, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
+}
+
+long env_long(char const* name, long fallback) {
+    char const* raw = std::getenv(name);
+    if (raw == nullptr || *raw == '\0') return fallback;
+    try {
+        return std::stol(raw);
+    } catch (std::exception const&) {
+        return fallback;
+    }
 }
 
 //: Send waits are bounded so a stalled edge cannot hang the whole turn.
@@ -119,8 +130,16 @@ void websocket::connect(std::string const& url, std::vector<std::pair<std::strin
     curl_easy_setopt(easy, CURLOPT_CONNECT_ONLY, 2L);
     curl_easy_setopt(easy, CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_1_1));
     curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 30L);
+    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, env_long("PROMPT_AI_CONNECT_TIMEOUT", 15));
     curl_easy_setopt(easy, CURLOPT_TIMEOUT, timeout_seconds > 0 ? timeout_seconds : 600L);
+    // A VPN cut leaves the socket open but dead; keepalive probes turn that
+    // into a real error instead of a receive that waits out the whole timeout.
+    curl_easy_setopt(easy, CURLOPT_TCP_KEEPALIVE, 1L);
+    curl_easy_setopt(easy, CURLOPT_TCP_KEEPIDLE, env_long("PROMPT_AI_KEEPIDLE", 30));
+    curl_easy_setopt(easy, CURLOPT_TCP_KEEPINTVL, env_long("PROMPT_AI_KEEPINTVL", 15));
+#if LIBCURL_VERSION_NUM >= 0x072b00
+    curl_easy_setopt(easy, CURLOPT_TCP_KEEPCNT, env_long("PROMPT_AI_KEEPCNT", 4));
+#endif
 
     std::vector<std::pair<std::string, std::string>> all = headers;
     if (!origin.empty()) all.emplace_back("Origin", origin);

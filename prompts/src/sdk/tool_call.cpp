@@ -218,6 +218,160 @@ void append_call(std::vector<call>& calls, nlohmann::json const& value, std::str
     }
 }
 
+// DeepSeek V4.1 (and Anthropic-style) inline tool markup. The site emits the
+// calls as text, not as structured `tool_calls`:
+//
+//     <｜｜DSML｜｜ calls>
+//     <｜｜DSML｜｜ invoke name="cli">
+//     <｜｜DSML｜｜ parameter name="command" string="false">["git", "status"]</｜｜DSML｜｜ parameter>
+//     </｜｜DSML｜｜ invoke>
+//     </｜｜DSML｜｜ calls>
+//
+// The token that prefixes every tag varies by dialect (`｜｜DSML｜｜`, a bare
+// `｜DSML｜`/`DSML`, `｜tool▁calls｜`, or nothing at all), so the normaliser strips
+// any `｜…｜` wrapper and the bare markers between `<` and the tag name.
+
+bool is_fullwidth_bar(std::string_view text, std::size_t pos) { return text.substr(pos, 3) == "\xEF\xBD\x9C"; }
+
+std::string normalize_dsml(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    std::size_t i = 0;
+    while (i < text.size()) {
+        if (text[i] != '<') {
+            out += text[i++];
+            continue;
+        }
+        out += '<';
+        ++i;
+        if (i < text.size() && text[i] == '/') {
+            out += '/';
+            ++i;
+        }
+        // Drop whitespace and the dialect token before the tag name.
+        for (;;) {
+            if (i < text.size() && std::isspace(static_cast<unsigned char>(text[i])) != 0) {
+                ++i;
+                continue;
+            }
+            if (is_fullwidth_bar(text, i)) {
+                std::size_t close = i + 3;
+                while (close + 3 <= text.size() && !is_fullwidth_bar(text, close)) close += 1;
+                if (close + 3 <= text.size()) {
+                    i = close + 3;
+                    continue;
+                }
+            }
+            if (text.substr(i, 3) == "126") {
+                i += 3;
+                continue;
+            }
+            if (text.substr(i, 4) == "DSML") {
+                i += 4;
+                continue;
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+std::string attribute_value(std::string_view tag, std::string_view name) {
+    std::string const needle = std::string(name) + "=\"";
+    auto const at = tag.find(needle);
+    if (at == std::string_view::npos) return {};
+    auto const start = at + needle.size();
+    auto const end = tag.find('"', start);
+    if (end == std::string_view::npos) return {};
+    return std::string(tag.substr(start, end - start));
+}
+
+std::string_view trim_view(std::string_view value) {
+    std::size_t first = value.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) return {};
+    std::size_t last = value.find_last_not_of(" \t\r\n");
+    return value.substr(first, last - first + 1);
+}
+
+// A parameter value: `string="true"` is raw text; anything else is JSON, with
+// a literal fallback. The fused `name="x": value}` shape a model occasionally
+// emits is repaired before the JSON attempt.
+nlohmann::json dsml_value(std::string_view raw, std::string_view declared) {
+    if (declared == "true") return std::string(raw);
+    std::string_view value = trim_view(raw);
+    auto parse = [](std::string_view candidate) -> nlohmann::json {
+        return nlohmann::json::parse(candidate, nullptr, false);
+    };
+    if (auto parsed = parse(value); !parsed.is_discarded()) return parsed;
+    if (value.starts_with(':')) {
+        value = trim_view(value.substr(1));
+        if (value.ends_with('}')) value = trim_view(value.substr(0, value.size() - 1));
+        if (auto parsed = parse(value); !parsed.is_discarded()) return parsed;
+    }
+    return std::string(value);
+}
+
+std::vector<call> parse_dsml(std::string_view text) {
+    std::string const normalized = normalize_dsml(text);
+    // Require a wrapper or at least one parameter, so prose that merely shows
+    // an `<invoke>` example is not mistaken for a call.
+    if (!normalized.contains("<tool_calls>") && !normalized.contains("<function_calls>") &&
+        !normalized.contains("<parameter")) {
+        return {};
+    }
+    std::vector<call> calls;
+    std::size_t pos = 0;
+    while (true) {
+        auto const invoke = normalized.find("<invoke", pos);
+        if (invoke == std::string::npos) break;
+        auto const open_end = normalized.find('>', invoke);
+        if (open_end == std::string::npos) break;
+        auto const close = normalized.find("</invoke>", open_end + 1);
+        if (close == std::string::npos) break;
+        std::string_view const open_tag(normalized.data() + invoke, open_end - invoke + 1);
+        std::string_view const body(normalized.data() + open_end + 1, close - open_end - 1);
+        pos = close + 9;
+
+        std::string const name = attribute_value(open_tag, "name");
+        if (name.empty()) continue;
+
+        nlohmann::json input = nlohmann::json::object();
+        std::size_t p = 0;
+        while (true) {
+            auto const param = body.find("<parameter", p);
+            if (param == std::string_view::npos) break;
+            auto const param_close = body.find("</parameter>", param);
+            if (param_close == std::string_view::npos) break;
+            std::string_view const segment = body.substr(param + 10, param_close - (param + 10));
+            p = param_close + 12;
+
+            std::string_view attrs = segment;
+            std::string_view value;
+            if (auto const gt = segment.find('>'); gt != std::string_view::npos) {
+                attrs = segment.substr(0, gt);
+                value = segment.substr(gt + 1);
+            } else if (auto const name_at = segment.find("name=\""); name_at != std::string_view::npos) {
+                // No `>`: attributes and value are fused; the value starts
+                // after the name attribute's closing quote.
+                if (auto const quote = segment.find('"', name_at + 6); quote != std::string_view::npos) {
+                    value = segment.substr(quote + 1);
+                }
+            }
+
+            std::string const param_name = attribute_value(attrs, "name");
+            if (param_name.empty()) continue;
+            input[param_name] = dsml_value(value, attribute_value(attrs, "string"));
+        }
+
+        call found;
+        found.name = name;
+        found.input = std::move(input);
+        found.block = normalized.substr(invoke, close + 9 - invoke);
+        calls.push_back(std::move(found));
+    }
+    return calls;
+}
+
 } // namespace
 
 std::vector<call> extract(std::string_view text) {
@@ -228,6 +382,9 @@ std::vector<call> extract(std::string_view text) {
         append_call(calls, parsed, text);
         if (!calls.empty()) return calls;
     }
+
+    // DeepSeek's inline DSML markup (also the Anthropic-style `<invoke>` form).
+    if (auto markup = parse_dsml(text); !markup.empty()) return markup;
 
     // Otherwise every fenced block: `json`-tagged or untagged. A block that is
     // valid JSON without a `tool` key contributes nothing.

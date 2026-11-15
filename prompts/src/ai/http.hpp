@@ -38,6 +38,13 @@ struct http_request {
     std::optional<std::string> body;
     std::string content_type;
     long timeout_seconds = 600;
+    // Resilience knobs. A value of 0 (timeouts) or -1 (retries) means "use the
+    // environment/default", so a caller can override per request.
+    long connect_timeout_seconds = 0; // default 15
+    long stall_timeout_seconds = 0;   // default 300 (1 byte/s low-speed window)
+    int retries = -1;                 // default PROMPT_AI_RETRIES or 3
+    long retry_base_ms = -1;          // default PROMPT_AI_RETRY_DELAY_MS or 500
+    long retry_max_ms = -1;           // default PROMPT_AI_RETRY_MAX_DELAY_MS or 8000
     std::string impersonate = "firefox";
     bool debug = false;
 };
@@ -67,6 +74,11 @@ std::pair<long, std::string> request_raw(http_request const& request);
 
 // Whether an error looks like a rate limit, timeout or flaky edge.
 bool is_transient(std::string_view message);
+
+// Whether an error looks like a transport-level failure (DNS, connect, reset,
+// TLS, stalled transfer) rather than the site rejecting the request.  Used to
+// decide whether retrying the whole turn is worth it.
+bool is_network_failure(std::string_view message);
 
 // The payload of each SSE `data:` line (ignoring comments/blanks).
 std::vector<std::string> sse_payloads(std::vector<std::string> const& lines);

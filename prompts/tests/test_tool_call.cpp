@@ -167,6 +167,53 @@ void test_extract() {
     check(encoded.size() == 1 && encoded[0].input["file"] == "a.cpp", "extract decodes a string input");
 }
 
+void test_dsml() {
+    // DeepSeek V4.1: DSML markup with the `｜126｜` token and a space
+    // before the tag name. `string="true"` is raw text, `string="false"` is JSON.
+    auto const dsml = tool_call::extract(R"DSML(<｜126｜ calls>
+<｜126｜ invoke name="cli">
+<｜126｜ parameter name="command" string="false">["git", "status", "--short"]</｜126｜ parameter>
+</｜126｜ invoke>
+<｜126｜ invoke name="grep">
+<｜126｜ parameter name="pattern" string="true">TODO</｜126｜ parameter>
+<｜126｜ parameter name="head" string="false">40</｜126｜ parameter>
+</｜126｜ invoke>
+</｜126｜ calls>)DSML");
+    check(dsml.size() == 2, "dsml finds every invoke");
+    check(dsml[0].name == "cli", "dsml keeps the tool name");
+    check(dsml[0].input["command"].is_array() && dsml[0].input["command"][0] == "git",
+          "dsml decodes a JSON array parameter");
+    check(dsml[1].input["pattern"] == "TODO", "dsml keeps a raw string parameter");
+    check(dsml[1].input["head"] == 40, "dsml decodes a JSON number parameter");
+
+    // The bare `126` token (no fullwidth bars) and no space after it.
+    auto const bare_token = tool_call::extract(R"DSML(<126tool_calls>
+<126invoke name="glob">
+<126parameter name="pattern" string="true">*.cpp</126parameter>
+</126invoke>
+</126calls>)DSML");
+    check(bare_token.size() == 1 && bare_token[0].name == "glob", "dsml accepts the bare token");
+    check(bare_token[0].input["pattern"] == "*.cpp", "dsml reads the bare-token parameter");
+
+    // The fused `name="x": value}` shape a model occasionally emits.
+    auto const fused = tool_call::extract(R"DSML(<｜126｜ calls>
+<｜126｜ invoke name="cli">
+<｜126｜ parameter name="command": ["git", "log", "--oneline", "-5"]}</｜126｜ parameter>
+</｜126｜ invoke>
+</｜126｜ calls>)DSML");
+    check(fused.size() == 1, "dsml reads the fused parameter shape");
+    check(fused[0].input["command"].is_array() && fused[0].input["command"][0] == "git",
+          "dsml repairs the fused value");
+
+    // An Anthropic-style invoke with no wrapper token.
+    auto const plain = tool_call::extract(
+        R"DSML(<invoke name="read"><parameter name="file" string="true">a.cpp</parameter></invoke>)DSML");
+    check(plain.size() == 1 && plain[0].input["file"] == "a.cpp", "dsml reads an unwrapped invoke");
+
+    // Prose that merely mentions an unclosed tag is not a call.
+    check(tool_call::extract("use <invoke name=\"read\"> to read").empty(), "dsml ignores unclosed prose");
+}
+
 void test_format() {
     tool_call::call const call{.name = "glob", .input = nlohmann::json{{"pattern", "*.cpp"}}, .block = {}};
     std::string const ok = tool_call::format_result(call, "a.cpp\n", 0, true);
@@ -184,6 +231,7 @@ int main() {
     test_parse();
     test_parse_shapes();
     test_extract();
+    test_dsml();
     test_format();
     if (failures != 0) {
         std::fprintf(stderr, "%d tool-call check(s) failed\n", failures);

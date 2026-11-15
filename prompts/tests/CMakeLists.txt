@@ -390,6 +390,11 @@ add_test(NAME strings COMMAND test_strings)
 add_test(NAME output_fold
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_output.sh $<TARGET_FILE:prompt>)
 
+# End-to-end `prompt yt`: a failed subtitle fetch fails the prompt (exit 1, no
+# output) unless --fallback asks for the pre-change raw-URL behaviour.
+add_test(NAME yt_roundtrip
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_yt.sh $<TARGET_FILE:prompt>)
+
 add_executable(test_completion test_completion.cpp)
 target_link_libraries(test_completion PRIVATE prompt_lib)
 target_include_directories(test_completion PRIVATE ${CMAKE_SOURCE_DIR}/src)

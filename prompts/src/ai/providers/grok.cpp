@@ -29,6 +29,9 @@ constexpr std::string_view kUploadPath = "/rest/app-chat/upload-file";
 //: new process (the socket cannot be reattached).
 constexpr std::size_t kMaxReplay = 20;
 
+//: Whole-turn attempts when the socket drops before any text was emitted.
+constexpr int kTurnRetries = 2;
+
 std::string replace_all(std::string text, std::string_view needle, std::string_view replacement) {
     std::size_t position = 0;
     while ((position = text.find(needle, position)) != std::string::npos) {
@@ -260,30 +263,37 @@ class grok_conversation : public conversation {
         }
 
         std::string const content = content_for(prompt);
-        if (!socket_.connected()) {
-            try {
-                socket_.set_debug(debug_);
-                std::string url(kWsUrl);
-                auto const marker = url.find("{uid}");
-                if (marker != std::string::npos) url.replace(marker, 5, client_id(match_));
-                socket_.connect(url, grok_provider::socket_headers(match_), owner_.origin(), timeout_);
-                session_id_ = create_session();
-            } catch (std::exception const& failure) {
-                sink(error("could not open the Grok websocket: " + std::string(failure.what())));
-                close();
-                return;
-            }
-        }
         replay_ = false;
 
         std::string answer;
-        try {
-            create_response(content, file_ids);
-            read(sink, answer);
-        } catch (std::exception const& failure) {
-            sink(error("Grok stream failed: " + std::string(failure.what())));
-            close();
-            return;
+        for (int attempt = 0;; ++attempt) {
+            bool emitted = false;
+            auto tracking = [&emitted, &sink](stream_event const& event) {
+                emitted = true;
+                sink(event);
+            };
+            try {
+                if (!socket_.connected()) {
+                    socket_.set_debug(debug_);
+                    std::string url(kWsUrl);
+                    auto const marker = url.find("{uid}");
+                    if (marker != std::string::npos) url.replace(marker, 5, client_id(match_));
+                    socket_.connect(url, grok_provider::socket_headers(match_), owner_.origin(), timeout_);
+                    session_id_ = create_session();
+                }
+                create_response(content, file_ids);
+                read(tracking, answer);
+                break;
+            } catch (std::exception const& failure) {
+                close();
+                // A dropped socket is safe to replay only while nothing reached
+                // the caller; once a chunk was emitted, a retry would duplicate it.
+                if (emitted || attempt + 1 >= kTurnRetries || !is_network_failure(failure.what())) {
+                    sink(error("Grok stream failed: " + std::string(failure.what())));
+                    return;
+                }
+                warn("Grok connection dropped (" + std::string(failure.what()) + "); retrying", "ai");
+            }
         }
         ++turns_;
         if (!session_id_.empty()) conversation_id_ = session_id_;

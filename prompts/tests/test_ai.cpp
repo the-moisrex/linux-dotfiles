@@ -254,6 +254,8 @@ class stub_server {
     std::thread thread_;
 };
 
+void test_http_retry();
+
 void test_http_stub() {
     using namespace prompt::ai;
     {
@@ -281,6 +283,184 @@ void test_http_stub() {
             check(error.body().find("boom") != std::string::npos, "http_error body");
         }
         check(threw, "http_error thrown");
+    }
+    test_http_retry();
+}
+
+// One reply per connection, in order, so a retry can be observed.
+struct stub_reply {
+    int status = 200;
+    std::string body;
+    std::string content_type = "text/event-stream";
+    std::vector<std::pair<std::string, std::string>> headers;
+    bool truncate = false; // advertise more bytes than sent, then close
+};
+
+class sequence_server {
+  public:
+    explicit sequence_server(std::vector<stub_reply> replies) : replies_(std::move(replies)) {
+        socket_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        int const one = 1;
+        ::setsockopt(socket_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+        ::bind(socket_, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+        socklen_t length = sizeof(address);
+        ::getsockname(socket_, reinterpret_cast<sockaddr*>(&address), &length);
+        port_ = ntohs(address.sin_port);
+        ::listen(socket_, 8);
+        thread_ = std::thread([this] { serve(); });
+    }
+
+    ~sequence_server() {
+        ::shutdown(socket_, SHUT_RDWR);
+        ::close(socket_);
+        if (thread_.joinable()) thread_.join();
+    }
+
+    [[nodiscard]] std::string url() const { return "http://127.0.0.1:" + std::to_string(port_); }
+    [[nodiscard]] int connections() const { return connections_.load(); }
+
+  private:
+    void serve() {
+        std::size_t index = 0;
+        for (;;) {
+            int const client = ::accept(socket_, nullptr, nullptr);
+            if (client < 0) return;
+            ++connections_;
+            std::string request;
+            char buffer[4096];
+            while (request.find("\r\n\r\n") == std::string::npos) {
+                auto const count = ::read(client, buffer, sizeof(buffer));
+                if (count <= 0) break;
+                request.append(buffer, static_cast<std::size_t>(count));
+            }
+            stub_reply reply;
+            if (index < replies_.size()) reply = replies_[index++];
+            else
+                reply = {
+                    .status = 500, .body = "exhausted", .content_type = "text/plain", .headers = {}, .truncate = false};
+            std::string response =
+                "HTTP/1.1 " + std::to_string(reply.status) + " X\r\nContent-Type: " + reply.content_type + "\r\n";
+            for (auto const& [name, value] : reply.headers) response += name + ": " + value + "\r\n";
+            std::size_t const length = reply.body.size() + (reply.truncate ? 64 : 0);
+            response += "Content-Length: " + std::to_string(length) + "\r\nConnection: close\r\n\r\n";
+            response += reply.body;
+            ::write(client, response.data(), response.size());
+            ::close(client);
+        }
+    }
+
+    std::vector<stub_reply> replies_;
+    int socket_ = -1;
+    int port_ = 0;
+    std::atomic<int> connections_{0};
+    std::thread thread_;
+};
+
+void test_http_retry() {
+    using namespace prompt::ai;
+    {
+        // A transient 503 is retried and the next attempt's body wins.
+        sequence_server server({
+            {.status = 503, .body = "busy", .content_type = "text/event-stream", .headers = {}, .truncate = false},
+            {.status = 200, .body = "recovered", .content_type = "text/event-stream", .headers = {}, .truncate = false},
+        });
+        http_request request;
+        request.url = server.url() + "/retry";
+        request.timeout_seconds = 5;
+        request.retries = 2;
+        request.retry_base_ms = 1;
+        request.retry_max_ms = 2;
+        auto const response = perform(request);
+        check_equal(response.body, "recovered", "retry recovers");
+        check(server.connections() == 2, "retry made two attempts");
+    }
+    {
+        // Retry-After is honoured (0 keeps the test fast).
+        sequence_server server({
+            {
+                .status = 429,
+                .body = "slow down",
+                .content_type = "text/event-stream",
+                .headers = {{"Retry-After", "0"}},
+                .truncate = false,
+            },
+            {.status = 200, .body = "ok", .content_type = "text/event-stream", .headers = {}, .truncate = false},
+        });
+        http_request request;
+        request.url = server.url() + "/retry-after";
+        request.timeout_seconds = 5;
+        request.retries = 2;
+        request.retry_base_ms = 1;
+        request.retry_max_ms = 2;
+        check_equal(perform(request).body, "ok", "retry-after recovers");
+        check(server.connections() == 2, "retry-after made two attempts");
+    }
+    {
+        // A 400 is the site rejecting the request: no retry.
+        sequence_server server({
+            {.status = 400, .body = "bad", .content_type = "text/event-stream", .headers = {}, .truncate = false},
+            {
+                .status = 200,
+                .body = "unexpected",
+                .content_type = "text/event-stream",
+                .headers = {},
+                .truncate = false,
+            },
+        });
+        http_request request;
+        request.url = server.url() + "/reject";
+        request.timeout_seconds = 5;
+        request.retries = 2;
+        request.retry_base_ms = 1;
+        request.retry_max_ms = 2;
+        bool threw = false;
+        try {
+            (void)perform(request);
+        } catch (http_error const& error) {
+            threw = true;
+            check(error.status() == 400, "400 status");
+        }
+        check(threw, "400 threw");
+        check(server.connections() == 1, "400 not retried");
+    }
+    {
+        // A stream that already delivered a line is never replayed.
+        sequence_server server({
+            {
+                .status = 200,
+                .body = "data: one\n\n",
+                .content_type = "text/event-stream",
+                .headers = {},
+                .truncate = true,
+            },
+            {
+                .status = 200,
+                .body = "data: one\n\ndata: two\n\n",
+                .content_type = "text/event-stream",
+                .headers = {},
+                .truncate = false,
+            },
+        });
+        http_request request;
+        request.url = server.url() + "/partial";
+        request.timeout_seconds = 5;
+        request.retries = 2;
+        request.retry_base_ms = 1;
+        request.retry_max_ms = 2;
+        std::vector<std::string> lines;
+        bool threw = false;
+        try {
+            (void)stream_lines(request, [&lines](std::string_view line) { lines.emplace_back(line); });
+        } catch (http_error const&) {
+            threw = true;
+        }
+        check(threw, "partial stream failed");
+        check(lines.size() == 2, "partial stream delivered once");
+        check(server.connections() == 1, "partial stream not replayed");
     }
 }
 

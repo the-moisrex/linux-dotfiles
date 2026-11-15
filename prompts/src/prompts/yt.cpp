@@ -3,7 +3,9 @@
 #include "../sdk/prompt_registry.hpp"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
+#include <format>
 #include <span>
 #include <string>
 #include <string_view>
@@ -56,26 +58,24 @@ bool is_url(std::string_view trimmed) {
     return std::ranges::all_of(rest, [](char c) { return std::isspace(static_cast<unsigned char>(c)) == 0; });
 }
 
-std::string run_tool(std::filesystem::path const& tool, std::vector<std::string> const& args,
-                     std::string_view stdin_data) {
-    std::vector<std::string> cmd = {tool.string()};
-    cmd.insert(cmd.end(), args.begin(), args.end());
-    std::vector<char const*> argv;
-    argv.reserve(cmd.size() + 1);
-    for (auto const& arg : cmd) argv.push_back(arg.c_str());
-    argv.push_back(nullptr);
-    return prompt::process::run_command(cmd, stdin_data).stdout_data;
-}
+// yt.links and srt2text are local and quick; subtitle may download with
+// yt-dlp, so it gets a longer budget.
+constexpr auto kLinksTimeout = std::chrono::seconds(30);
+constexpr auto kSubtitleTimeout = std::chrono::minutes(5);
+constexpr auto kSrt2TextTimeout = std::chrono::seconds(30);
 
-int run_tool_status(std::filesystem::path const& tool, std::vector<std::string> const& args,
-                    std::string_view stdin_data, std::string& stdout_data) {
+struct command_output {
+    std::string stdout_data;
+    int status = 0;
+    bool timed_out = false;
+};
+
+command_output run_tool(std::filesystem::path const& tool, std::vector<std::string> const& args,
+                        std::string_view stdin_data, std::chrono::milliseconds timeout) {
     std::vector<std::string> cmd = {tool.string()};
     cmd.insert(cmd.end(), args.begin(), args.end());
-    std::vector<char const*> argv;
-    argv.reserve(cmd.size() + 1);
-    auto result = prompt::process::run_command(cmd, stdin_data);
-    stdout_data = result.stdout_data;
-    return result.exit_code;
+    auto result = prompt::process::run_command(cmd, stdin_data, {}, timeout);
+    return {.stdout_data = std::move(result.stdout_data), .status = result.exit_code, .timed_out = result.timed_out};
 }
 
 // xargs: every whitespace-separated token becomes one subtitle argument (an
@@ -94,29 +94,53 @@ std::vector<std::string> xargs_tokens(std::string_view text) {
     return tokens;
 }
 
+struct fetch_result {
+    bool ok = false;
+    std::string text;    // srt2text output, trailing newlines dropped
+    std::string failure; // why the pipeline failed, empty on success
+};
+
 // `"$curdir/yt.links" "$url" | xargs "$curdir/subtitle" | "$curdir/srt2text"`
-// (under `set -o pipefail`, so any failing stage fails the whole pipeline).
-std::string transform_url(std::string_view url, std::span<const std::string> tools, bool& ok) {
-    std::size_t const links = 0;
-    std::size_t const subtitle = 1;
-    std::size_t const srt2text = 2;
+// (under `set -o pipefail`, so any failing stage fails the whole pipeline). The
+// pipeline stops at its first failing stage and reports which one it was.
+fetch_result transform_url(std::string_view url, std::span<const std::string> tools) {
+    auto reason = [](std::string_view stage, std::chrono::milliseconds timeout, command_output const& out) {
+        if (out.timed_out) {
+            return std::format("{} timed out after {}s", stage, timeout.count() / 1000);
+        }
+        return std::format("{} exited {}", stage, out.status);
+    };
 
-    std::string links_out;
-    int links_status = run_tool_status(tools[links], {std::string(url)}, {}, links_out);
+    auto links = run_tool(tools[0], {std::string(url)}, {}, kLinksTimeout);
+    if (links.status != 0 || links.timed_out) {
+        return {.ok = false, .text = {}, .failure = reason("yt.links", kLinksTimeout, links)};
+    }
 
-    std::string sub_out;
-    int sub_status = run_tool_status(tools[subtitle], xargs_tokens(links_out), {}, sub_out);
+    auto subtitle = run_tool(tools[1], xargs_tokens(links.stdout_data), {}, kSubtitleTimeout);
+    if (subtitle.status != 0 || subtitle.timed_out) {
+        return {.ok = false, .text = {}, .failure = reason("subtitle", kSubtitleTimeout, subtitle)};
+    }
 
-    std::string text_out;
-    int text_status = run_tool_status(tools[srt2text], {}, sub_out, text_out);
+    auto text = run_tool(tools[2], {}, subtitle.stdout_data, kSrt2TextTimeout);
+    if (text.status != 0 || text.timed_out) {
+        return {.ok = false, .text = {}, .failure = reason("srt2text", kSrt2TextTimeout, text)};
+    }
 
-    ok = links_status == 0 && sub_status == 0 && text_status == 0;
-    return drop_trailing_newlines(text_out);
+    return {.ok = true, .text = drop_trailing_newlines(text.stdout_data), .failure = {}};
 }
 
 } // namespace
 
 static void execute_yt(view const& v, result& r) {
+    bool fallback = false;
+    for (auto const arg : v.args) {
+        if (arg == "--fallback") {
+            fallback = true;
+        } else {
+            throw usage_error{std::format("prompt yt: unexpected argument '{}'\n", arg)};
+        }
+    }
+
     std::vector<std::string> tools;
     tools.reserve(3);
     for (char const* name : {"yt.links", "subtitle", "srt2text"}) {
@@ -137,11 +161,10 @@ static void execute_yt(view const& v, result& r) {
     std::string output;
     std::string trimmed = trim_lines(input);
     if (is_url(trimmed)) {
-        bool ok = false;
-        std::string result = transform_url(trimmed, tools, ok);
-        if (ok) {
+        auto fetched = transform_url(trimmed, tools);
+        if (fetched.ok) {
             // yt.sh asks yt.links a second time for the readable video URL.
-            std::string url = drop_trailing_newlines(run_tool(tools[0], {trimmed}, {}));
+            std::string url = drop_trailing_newlines(run_tool(tools[0], {trimmed}, {}, kLinksTimeout).stdout_data);
             if (url.empty()) {
                 output += "Turn this into an article and remove the ads, repetition, meaningless stuff and add all "
                           "key takeaways and summary notes at the end as well: \n\n\n";
@@ -150,11 +173,18 @@ static void execute_yt(view const& v, result& r) {
                           ") into an article and remove the ads, repetition, meaningless stuff and add all key "
                           "takeaways and summary notes at the end as well: \n\n\n";
             }
-            output += result;
+            output += fetched.text;
             r.out = std::move(output);
             return;
         }
-        // transform_url failed: fall through to the raw-input branch.
+        // A failed fetch is a failure, not a reason to hand the AI a bare URL:
+        // --fallback is the explicit opt-in to the old behaviour.
+        if (!fallback) {
+            throw soft_error{std::format("prompt yt: could not fetch subtitles for {} ({})\n"
+                                         "  pass --fallback to build the prompt from the URL itself\n",
+                                         trimmed, fetched.failure)};
+        }
+        r.err = std::format("prompt yt: {}; falling back to the raw URL\n", fetched.failure);
     }
 
     output += "Turn this into an article and remove the ads, repetition, meaningless stuff and add all key "
@@ -164,10 +194,14 @@ static void execute_yt(view const& v, result& r) {
 }
 
 static void render_help_yt(std::ostream& os) {
-    os << R"EOF(Usage: prompt yt
+    os << R"EOF(Usage: prompt yt [--fallback]
 
 Builds an article-writing prompt from stdin.
-If stdin is a single YouTube URL, it tries to fetch subtitles/text first.
+If stdin is a single YouTube URL, it fetches the subtitles/text first and fails
+when that fetch fails (--fallback keeps the URL instead).
+
+Options:
+  --fallback   Emit the prompt with the raw URL instead of failing when the fetch fails
 )EOF";
 }
 
@@ -176,7 +210,8 @@ If stdin is a single YouTube URL, it tries to fetch subtitles/text first.
 bool const registered =
     prompt::register_prompt("yt",
                             "Builds an article-writing prompt from stdin. If stdin is a single YouTube URL, it "
-                            "tries to fetch subtitles/text first.",
+                            "fetches the subtitles/text first and fails when that fetch fails (--fallback keeps "
+                            "the URL instead).",
                             &execute_yt, &render_help_yt);
 
 } // namespace prompt::prompts

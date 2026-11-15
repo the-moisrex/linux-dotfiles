@@ -102,6 +102,14 @@ A call is a fenced ```json block emitted by an AI answer:
 
   {"tool": "grep", "input": {"pattern": "TODO", "path": "src"}}
 
+Inline markup is accepted too, so a DeepSeek-style answer works unchanged:
+
+  <｜126｜ calls>
+  <｜126｜ invoke name="grep">
+  <｜126｜ parameter name="pattern" string="true">TODO</｜126｜ parameter>
+  </｜126｜ invoke>
+  </｜126｜ calls>
+
 Each call is resolved to a registered prompt that declares an input schema, its
 input is parsed into argv, the command is checked by the policy (the same
 `prompt ...` chain approval `.exec` uses), and the prompt runs in-process. The

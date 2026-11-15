@@ -425,6 +425,24 @@ stem)`), which the dispatcher carries through parallel children to later
   `prompt::terminal::scope` (`src/sdk/terminal.cpp`), matched byte-for-byte by
   `state::terminal_scope()`. `.ai.debate` mirrors each participant and sets
   `last` to `debate`, so `.ai.reply <provider>` is required to continue one.
+- **Network resilience.** `src/ai/http.cpp` owns the retry policy so every
+  provider inherits it: a request is retried on a transient status
+  (408/425/429/500/502/503/504) or a transport failure (DNS, connect, TLS,
+  reset, stalled transfer), with exponential backoff + jitter, an honoured
+  `Retry-After`, and a total retry budget. A **streaming** request may retry
+  only while `transfer_state.delivered == 0` — once a line or chunk reached the
+  caller, replaying it would duplicate output. Connections also set TCP
+  keepalive and a 1-byte/s low-speed window (`apply_resilience`), so a VPN cut
+  or a dead socket becomes a real error instead of a hang; `ws.cpp` sets the
+  same keepalive on the websocket handshake, and Grok's `send` retries the
+  whole turn once when the socket drops before any text was emitted. Knobs:
+  `PROMPT_AI_RETRIES` (3), `PROMPT_AI_RETRY_DELAY_MS` (500),
+  `PROMPT_AI_RETRY_MAX_DELAY_MS` (8000), `PROMPT_AI_RETRY_BUDGET_MS` (180000),
+  `PROMPT_AI_CONNECT_TIMEOUT` (15), `PROMPT_AI_STALL_TIMEOUT` (300),
+  `PROMPT_AI_KEEPIDLE` (30), `PROMPT_AI_KEEPINTVL` (15),
+  `PROMPT_AI_KEEPCNT` (4). `is_network_failure` classifies the transport
+  failures; `is_transient` is the broader gate the providers use for
+  turn-level recovery.
 
 Tests: `tests/test_sink.cpp` (flag parsing, streaming/tee, timeout), the
 `plan_chain`/`ai.*`/`save` registration and `tse` declaration cases in
@@ -1038,6 +1056,28 @@ by the trailing defaulted argument of `register_prompt`/`register_sink`.
   error: the sink notes it on stderr and leaves the context unchanged, so a
   plain answer still flows on. The flow is
   `prompt .note "…" .tools --for chat .ai.dseek .tools.run .ai.reply`.
+- **Inline tool markup.** `tool_call::extract` also reads the markup DeepSeek
+  (and Anthropic-style prompts) emit as text instead of structured
+  `tool_calls`:
+
+  ```text
+  <｜126｜ calls>
+  <｜126｜ invoke name="cli">
+  <｜126｜ parameter name="command" string="false">["git", "status"]</｜126｜ parameter>
+  </｜126｜ invoke>
+  </｜126｜ calls>
+  ```
+
+  `parse_dsml` normalises any `｜…｜` wrapper (and the bare `126`/`DSML` token)
+  between `<`/`</` and the tag name, so the V4.1 spaced form, the V4
+  `<126tool_calls>` form and a plain `<invoke>` all parse. A parameter with
+  `string="true"` is raw text; every other value is JSON (with a repair for the
+  fused `name="x": value}` shape a model occasionally emits), so an array
+  parameter reaches a variadic operand like `cli`'s `COMMAND` intact. The
+  parser requires a wrapper or at least one `<parameter`, so prose that merely
+  shows an `<invoke>` example is not a call. It runs after the bare-JSON
+  attempt and before fenced-block scanning, so `.tools.run`, `.ai.loop` and
+  the `toolcall` extractor all accept the markup unchanged.
 - **The `toolcall` extractor** (`src/extract/toolcall.cpp`) exposes the same
   calls to `.extract toolcall`/`.each toolcall … .end` (one item per call, its
   text the `input` object), so the extractor grammar and the sink never
