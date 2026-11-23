@@ -27,6 +27,12 @@ input {
     focus-follows-mouse
 }
 
+environment {
+    QT_QPA_PLATFORM "wayland"
+    SDL_VIDEODRIVER "wayland"
+    CLUTTER_BACKEND "wayland"
+}
+
 layout {
     gaps 8
     struts {
@@ -286,8 +292,8 @@ binds {
     Mod+Semicolon { switch-preset-column-width; }
 
     // Mouse window dragging & resizing (using modifier + mouse buttons):
-    Mod+MouseLeft { move-window-down-or-to-workspace-down; } // or custom drag
-    Mod+MouseRight { switch-preset-column-width; }
+    // Mod+MouseLeft { move-window-down-or-to-workspace-down; } // or custom drag
+    // Mod+MouseRight { switch-preset-column-width; }
 
 }
 
