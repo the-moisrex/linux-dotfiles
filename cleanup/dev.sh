@@ -20,3 +20,4 @@ trash "$HOME/.nuget"
 trash "$HOME/.lldb"
 trash "$HOME/.dotnet"
 trash "$HOME/.gk" # GitKraken
+trash "$HOME/.debug"

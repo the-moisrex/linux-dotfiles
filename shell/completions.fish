@@ -72,11 +72,21 @@ function __fish_prompt_token_is_shorthand
     string match -qr '^\.|^-[^-]' -- (commandline -ct)
 end
 
+# Whether fish should add its own path candidates here. The dispatcher answers:
+# AI prompts take models as operands, so `-m`/`--system` values and bare
+# positional words are not paths (`.files src/ma<TAB>` still is).
+function __fish_prompt_wants_files
+    set -l tokens (commandline -opc)
+    set -l current (commandline -ct)
+    prompt --complete-files "$current" $tokens[2..-1] 2>/dev/null
+end
+
 # The name position and every step boundary: the dispatcher's candidates only.
 complete -c prompt -f -n 'test (count (commandline -opc)) -le 1; or __fish_prompt_token_is_shorthand' -a '(__fish_prompt_complete)'
-# A prompt's arguments: the dispatcher's candidates on top of fish's own path
-# completion, so `.files src/ma<TAB>` still lists files.
-complete -c prompt -n 'test (count (commandline -opc)) -ge 2; and not __fish_prompt_token_is_shorthand' -a '(__fish_prompt_complete)'
+# A prompt's arguments: the dispatcher's candidates, plus fish's own path
+# completion only where the dispatcher says paths are operands.
+complete -c prompt -f -n 'test (count (commandline -opc)) -ge 2; and not __fish_prompt_token_is_shorthand; and not __fish_prompt_wants_files' -a '(__fish_prompt_complete)'
+complete -c prompt -n 'test (count (commandline -opc)) -ge 2; and not __fish_prompt_token_is_shorthand; and __fish_prompt_wants_files' -a '(__fish_prompt_complete)'
 
 # fish completion for detatch
 
